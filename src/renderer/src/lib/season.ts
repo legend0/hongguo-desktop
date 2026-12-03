@@ -11,6 +11,11 @@ export interface SeasonInfo {
   seasonLabel: string;
   /** 标题是否显式带季标（无季标的"第 1 季"= 系列首部，isExplicit=false） */
   isExplicit: boolean;
+  /** 副标题拆分（任务 90）：head=主名（去季标）、tail=副标题（去季标，无分隔时为 ''）。
+   *  系列比对键 = norm(head)+'|'+norm(tail)，双段全等；「反向拿捏2：…」与「反向拿捏：…」
+   *  这类季标内嵌主名的形态靠 head 去季标对齐。 */
+  head: string;
+  tail: string;
 }
 
 /** 标题尾部季标匹配（第2季 / 第二部 / Season 3 / (2) 等，参考 hongguo-open-player 方案） */
@@ -23,6 +28,13 @@ const SEASON_PATTERNS = [
    *  [0-9]+ 贪婪匹配整个数字串：4 位年份（>100）会被 parseSeasonInfo 的 num≤100 校验整体拒绝，
    *  不会出现"截取末两位"的误伤。放在最后，带季标的形式优先。 */
   /[（(【\s]*([0-9]+)[）)】\s]*$/,
+];
+
+/** 状态类后缀（任务 90）：完结篇/大结局等非系列身份信息，比对前剥离。
+ *  例：《…第三季完结篇》→ 剥「完结篇」后露出尾部季标；《X（全文完结）》→ 剥括注。 */
+const STATUS_SUFFIX_PATTERNS = [
+  /[（(【]\s*(?:全文|正式|终极|已)?完结\s*[）)】]$/,
+  /(?:完结篇|完结版|大结局|终章|终篇|完结合集|完整版|合集)$/,
 ];
 
 /** 中文数字字符表 */
@@ -55,29 +67,129 @@ function parseChineseNumber(raw: string): number | null {
  * 从剧名解析季信息（站点无官方"同系列"接口，靠标题约定聚合，参考 hongguo-open-player）。
  * 例：《和离后我带女儿横扫魔域第二季》→ baseTitle="和离后我带女儿横扫魔域"、seasonNum=2。
  * 无显式季标时视为第 1 季（baseTitle 为去尾空白的原标题）。
+ * v2（任务 90）：比对键按「主名|副标题」双段计算——
+ * ① 先剥离状态类后缀（《…第三季完结篇》《X（全文完结）》），露出真实尾部；
+ * ② 尾部季标剥离（原有 5 个模式）；
+ * ③ 再按首个 ：:之 拆 head/tail（之 需两侧≥2 字，防误伤「王者之路」词内之），
+ *    head 内嵌季标（《反向拿捏2》《左顾右你第二季》）单独剥离（数字季数 ≤20，
+ *    且剥离后 head≥2 字，防《逆转人生的30天》被误剥成 30 季）；tail 同样剥尾部季标。
  * @param rawTitle 原始剧名
  * @returns 季信息（空输入返回默认第 1 季）
  */
 export function parseSeasonInfo(rawTitle: string | undefined | null): SeasonInfo {
   if (!rawTitle || typeof rawTitle !== 'string') {
-    return { baseTitle: '', seasonNum: 1, seasonLabel: '第1季', isExplicit: false };
+    return { baseTitle: '', seasonNum: 1, seasonLabel: '第1季', isExplicit: false, head: '', tail: '' };
   }
   const title = rawTitle.trim();
+  // ① 状态类后缀（循环最多 3 次：《X完结篇合集》式叠加）
+  let stripped = title;
+  for (let i = 0; i < 3; i++) {
+    const next = stripped.replace(/[\s:：·_—\-]+$/, '');
+    let changed = false;
+    for (const pattern of STATUS_SUFFIX_PATTERNS) {
+      const m = next.match(pattern);
+      if (m && m.index !== undefined && next.slice(0, m.index).trim()) {
+        stripped = next.slice(0, m.index).replace(/[\s:：·_—\-]+$/, '').trim() || next;
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) break;
+  }
+  // ② 尾部季标剥离（原有逻辑）
   for (const pattern of SEASON_PATTERNS) {
-    const match = title.match(pattern);
+    const match = stripped.match(pattern);
     if (match) {
       const num = parseChineseNumber(match[1]);
       if (num && num > 0 && num <= 100) {
-        const rawBase = title.slice(0, match.index).trim();
+        const rawBase = stripped.slice(0, match.index).trim();
         const baseTitle = rawBase.replace(/[\s:：·_—\-]+$/, '').trim() || rawBase;
         if (baseTitle) {
-          return { baseTitle, seasonNum: num, seasonLabel: `第${num}季`, isExplicit: true };
+          return withSegments(baseTitle, num, true);
         }
       }
     }
   }
-  const cleaned = title.replace(/[\s:：·_—\-]+$/, '').trim() || title;
-  return { baseTitle: cleaned, seasonNum: 1, seasonLabel: '第1季', isExplicit: false };
+  const cleaned = stripped.replace(/[\s:：·_—\-]+$/, '').trim() || stripped;
+  return withSegments(cleaned, 1, false);
+}
+
+/** 解析结果补充 head/tail 副标题拆分（head 内嵌季标剥离），统一出口。
+ *  季数优先级：尾部季标（外层）> head 内嵌 > tail 尾部 > 无季标默认 1 */
+function withSegments(baseTitle: string, seasonNum: number, isExplicit: boolean): SeasonInfo {
+  const { head, tail } = splitSubtitle(baseTitle);
+  const parsedHead = stripEmbeddedHeadSeason(head);
+  const parsedTail = stripTailSeasonInSegment(tail);
+  const season = isExplicit ? seasonNum : (parsedHead.season ?? parsedTail.season ?? seasonNum);
+  return {
+    baseTitle,
+    seasonNum: season,
+    seasonLabel: `第${season}季`,
+    isExplicit: isExplicit || season !== seasonNum || parsedHead.season != null || parsedTail.season != null,
+    head: parsedHead.text,
+    tail: parsedTail.text,
+  };
+}
+
+/** 副标题拆分：首个 ：/: 无条件拆；之 需两侧≥2 字（防「王者之路」词内之）。无分隔返回 tail='' */
+function splitSubtitle(base: string): { head: string; tail: string } {
+  const colon = base.match(/^(.+?)\s*[：:]\s*(.+)$/);
+  if (colon && colon[1].trim() && colon[2].trim()) {
+    return { head: colon[1].trim(), tail: colon[2].trim() };
+  }
+  const zhi = base.match(/^(.{2,}?)之(.{2,})$/);
+  if (zhi) return { head: zhi[1].trim(), tail: zhi[2].trim() };
+  return { head: base, tail: '' };
+}
+
+/** head 内嵌季标剥离：《反向拿捏2》《左顾右你第二季》《我的婆婆我罩着2》。
+ *  数字季数 ≤20 且剥离后 head≥2 字（4 位年份被位数上限挡住，《30 天》式单位名靠 ≤20 挡住）。 */
+function stripEmbeddedHeadSeason(head: string): { text: string; season: number | null } {
+  const cn = head.match(/^(.+?)[（(【\s]*第\s*([0-9零一二两三四五六七八九十]+)\s*(?:季|部|期|辑)[）)】\s]*$/);
+  if (cn) {
+    const num = parseChineseNumber(cn[2]);
+    if (num && num > 0 && num <= 100 && cn[1].trim().length >= 2) {
+      return { text: cn[1].trim(), season: num };
+    }
+    return { text: head, season: null };
+  }
+  const digit = head.match(/^(.+?)\s*([0-9]{1,2})$/);
+  if (digit) {
+    const num = Number.parseInt(digit[2], 10);
+    if (num > 0 && num <= 20 && digit[1].trim().length >= 2) {
+      return { text: digit[1].trim(), season: num };
+    }
+  }
+  return { text: head, season: null };
+}
+
+/** tail 段尾部季标/状态后缀剥离（《…考试一季》《…我自为神9》《…第三季完结篇》） */
+function stripTailSeasonInSegment(tail: string): { text: string; season: number | null } {
+  let t = tail;
+  for (let i = 0; i < 3; i++) {
+    const next = t.replace(/[\s:：·_—\-]+$/, '');
+    let changed = false;
+    for (const pattern of STATUS_SUFFIX_PATTERNS) {
+      const m = next.match(pattern);
+      if (m && m.index !== undefined && next.slice(0, m.index).trim()) {
+        t = next.slice(0, m.index).replace(/[\s:：·_—\-]+$/, '').trim() || next;
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) break;
+  }
+  for (const pattern of SEASON_PATTERNS) {
+    const m = t.match(pattern);
+    if (m) {
+      const num = parseChineseNumber(m[1]);
+      if (num && num > 0 && num <= 100) {
+        const rest = t.slice(0, m.index).replace(/[\s:：·_—\-]+$/, '').trim() || t;
+        return { text: rest, season: num };
+      }
+    }
+  }
+  return { text: t, season: null };
 }
 
 /**
@@ -98,6 +210,17 @@ export function normalizeBaseTitle(title: string | undefined | null): string {
 }
 
 /**
+ * 系列比对键（任务 90）：head/tail 双段归一化后以 '|' 连接（双段全等）。
+ * 与旧「整体 base 严格相等」的区别：季标可内嵌主名/副标题（《反向拿捏2：…》），
+ * head/tail 各自去季标后全等即同系列；分隔符差异（：vs 之）不影响键值。
+ * @param info parseSeasonInfo 的解析结果
+ * @returns 系列比对键
+ */
+export function seriesKeyOf(info: Pick<SeasonInfo, 'head' | 'tail'>): string {
+  return `${normalizeBaseTitle(info.head)}|${normalizeBaseTitle(info.tail)}`;
+}
+
+/**
  * 同系列查询结果缓存：键 = 归一化基础剧名。
  * 只缓存"匹配到 ≥2 部"的成功结果并带 30 分钟过期——搜索接口存在波动（限流/部分结果），
  * 若把只含当前季的单项结果也缓存，详情页将因 length≤1 永久不渲染同季模块（进程内无解）。
@@ -111,17 +234,18 @@ const memberIndex = new Map<string, string>();
 
 /**
  * 拉取同系列各季卡片（含当前季，按季数升序；探索来源 = 基础剧名搜索前两页）。
- * 过滤规则（任务 88，用户选定）：结果剧名剥离季标后归一化，与当前剧基础名**严格相等**才收录——
- * 原包含匹配（includes）会混入「剧名之XXX」式连写蹭名的其它影片，全等比对排除大部分增片；
- * 代价：《剧名：副标题》式跨平台副标题差异不再聚合（保守少显示优于错误聚合）。
+ * 过滤规则（任务 88 收紧 + 任务 90 完善）：结果剧名解析 head/tail 双段（各自去季标/状态后缀），
+ * 系列键 `norm(head)|norm(tail)` 与当前剧**严格相等**才收录——
+ * 双段全等排除「剧名之XXX」式连写蹭名；head/tail 分别去季标找回《反向拿捏2：…》
+ * 这类季标内嵌主名的真同系列（任务 88 的整体全等会因主名内嵌季标漏掉它们）。
  * 残留：与当前剧完全同名的另一部影片无法靠标题区分，维持收录。
  * 漫画条目排除。排序：季数升序 → 同季显式季标在前 → 集数多在前。
  * @param current 当前剧卡片（结果集锚点，保证当前季一定在列）
  * @returns 同系列各季（含当前季）；搜索失败时仅返回 [当前季]
  */
 export async function fetchRelatedSeasons(current: DramaCard): Promise<DramaCard[]> {
-  const { baseTitle } = parseSeasonInfo(current.title);
-  if (!baseTitle) return [current];
+  const currentInfo = parseSeasonInfo(current.title);
+  if (!currentInfo.baseTitle) return [current];
 
   // 成员索引优先：从分季卡片跳转过来的剧按 id 反查所属系列缓存，直接复用列表
   const memberKey = memberIndex.get(current.id);
@@ -132,12 +256,15 @@ export async function fetchRelatedSeasons(current: DramaCard): Promise<DramaCard
     }
   }
 
-  const normBase = normalizeBaseTitle(baseTitle);
+  const normBase = seriesKeyOf(currentInfo);
   const cached = seasonsCache.get(normBase);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.list;
   if (cached) seasonsCache.delete(normBase); // 过期条目顺手清掉，防 Map 无限增长
 
-  // 前两页搜索聚合：第 1 页必查；结果充足且还有更多时补第 2 页（同系列常有十几部）
+  // 前两页搜索聚合：第 1 页必查；结果充足且还有更多时补第 2 页（同系列常有十几部）。
+  // 搜索词仍用去季全名（baseTitle，如「反向拿捏：和闺蜜穿七零带着婆婆一起离」），
+  // 保证高度相关的变体出现在前两页；误命中由下方键全等过滤排除。
+  const baseTitle = currentInfo.baseTitle;
   const page1 = await api.searchPage(baseTitle, 1);
   let list = [...(page1.items ?? [])];
   if (page1.hasMore && list.length >= 5) {
@@ -155,9 +282,8 @@ export async function fetchRelatedSeasons(current: DramaCard): Promise<DramaCard
   for (const item of list) {
     if (!item?.id || seenIds.has(item.id) || item.kind === 'comic') continue;
     const parsed = parseSeasonInfo(item.title);
-    const itemNormBase = normalizeBaseTitle(parsed.baseTitle);
-    // 严格相等（任务 88）：包含匹配会混入「剧名之XXX」式连写蹭名的其它影片
-    if (itemNormBase === normBase) {
+    // 双段全等（任务 90）：head/tail 各自去季标后归一化比对
+    if (seriesKeyOf(parsed) === normBase) {
       seenIds.add(item.id);
       result.push({
         id: item.id,
