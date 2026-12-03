@@ -45,6 +45,30 @@ function danmakuColorOf(item: DanmakuItem): string {
   return '#ffffff';
 }
 
+/**
+ * 画质徽标派生（任务 93）：按首选档位编码/分辨率生成钉住按钮左侧的档位 tag。
+ * 分辨率分层配色（1080P 绿 / 720P 蓝 / 更低灰）；ByteVC2 档或本机 HEVC 硬解
+ * 不可用时走服务端 ffmpeg 转码，显示「转码」琥珀档。
+ * @param meta 主进程透传的首选档位元数据（resolvePlay.meta）
+ * @param allowHevc 渲染层 HEVC 硬解探测结果（false = HEVC 需转码）
+ * @returns tag 文本与配色类名；无元数据返回 null（不渲染）
+ */
+function deriveQualityTag(
+  meta: { codec?: string; quality?: string; width?: number; height?: number } | undefined,
+  allowHevc: boolean,
+): { text: string; cls: string } | null {
+  if (!meta) return null;
+  const codec = String(meta.codec || '').toLowerCase();
+  if (codec === 'bytevc2' || (codec === 'hevc' && !allowHevc)) {
+    return { text: '转码', cls: 'q-tc' };
+  }
+  const h = Number(meta.height) || 0;
+  if (h >= 1080) return { text: '1080P', cls: 'q-hd' };
+  if (h >= 720) return { text: '720P', cls: 'q-hd720' };
+  if (h > 0) return { text: `${h}P`, cls: 'q-sd' };
+  return { text: '自动', cls: 'q-sd' };
+}
+
 /** 根据文本长度与点赞角标预估弹幕渲染像素宽度（字号 20px） */
 function estimateDanmakuWidth(text: string, likes = 0): number {
   let width = 12; // 基础边距
@@ -320,6 +344,11 @@ export function PlayerPage() {
 
   const [playing, setPlaying] = useState(false);
   const [buffering, setBuffering] = useState(true);
+  // 切集末帧快照（任务 93 无感切换）：goEpisode 时抓当前帧，新源起播（onPlaying）前冻结显示，
+  // 消除 video src 切换瞬间的清帧黑闪；出错场景不渲染（!playErr 门禁）
+  const [switchShot, setSwitchShot] = useState<string | null>(null);
+  // 画质徽标（任务 93）：档位 tag（1080P/720P/转码），钉住按钮左侧显示，随控制栏显隐
+  const [qualityTag, setQualityTag] = useState<{ text: string; cls: string } | null>(null);
   const [dur, setDur] = useState(0);
   // cur/buffered 时间驱动 UI 已下放 PlayerProgress 子组件（任务 87）：
   // timeupdate/rAF 高频 setState 只重渲染进度条小组件，不再波及 PlayerPage 全树
@@ -476,6 +505,7 @@ export function PlayerPage() {
       setPlayErr('');
       setVideoUrl('');
       setDur(0);
+      setQualityTag(null); // 新一轮取址：旧档位 tag 先撤下，成功后按新集元数据重建
       return api
         .getPlayInfo(seriesId, itemId, force, nextVidRef.current, hevcSupportedRef.current)
         .then((info) => {
@@ -489,6 +519,9 @@ export function PlayerPage() {
             : info.videoUrl;
           setVideoUrl(url);
           setVideoFormat(info.format);
+          // 画质徽标（任务 93）：按首选档位编码/分辨率派生 tag；
+          // ByteVC2 / 本机不支持 HEVC 的转码场景显示「转码」档
+          setQualityTag(deriveQualityTag(info.meta, hevcSupportedRef.current));
           // 起播成功：清除冷却，重置失败/重置设备计数
           if (cooldownTimerRef.current) {
             clearInterval(cooldownTimerRef.current);
@@ -501,6 +534,7 @@ export function PlayerPage() {
         .catch((e) => {
           // 代次过期（切集后的旧取址错误）：静默丢弃，不污染新集状态
           if (seq !== resolveSeqRef.current) return;
+          setQualityTag(null);
           if (isLockedQuotaError(e)) {
             // 付费集免费通道繁忙：友好文案 + 30s 冷却
             setPlayErr(LOCKED_QUOTA_MSG);
@@ -750,6 +784,20 @@ export function PlayerPage() {
       if (!ep.id && ep.locked) return;
       saveProgress(true);
       setEpOpen(false);
+      // 末帧快照：navigate → itemId 变化 → 新 src 挂载会清掉当前帧（黑闪），
+      // 先抓一帧冻结显示，新集 onPlaying 后移除（同源流地址，canvas 不会被污染）
+      const v = videoRef.current;
+      if (v && v.videoWidth > 0 && v.videoHeight > 0) {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = v.videoWidth;
+          canvas.height = v.videoHeight;
+          canvas.getContext('2d')?.drawImage(v, 0, 0);
+          setSwitchShot(canvas.toDataURL('image/jpeg', 0.72));
+        } catch {
+          /* 抓帧失败不阻塞切集 */
+        }
+      }
       // 第 1 集无 itemId，走根路径 /player/{seriesId}
       navigate(ep.id ? `/player/${seriesId}/${ep.id}` : `/player/${seriesId}`);
     },
@@ -1030,6 +1078,8 @@ export function PlayerPage() {
   );
 
   // ===== 键盘快捷键 =====
+  // 任务 93：快捷键静默——快进/快退/音量/播放/全屏不再唤起控制栏（暂停态本身会显示），
+  // 反馈走顶部居中 toast（不遮挡字幕）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
@@ -1041,18 +1091,26 @@ export function PlayerPage() {
           break;
         case 'ArrowLeft':
           seekBy(-5);
+          toast('快退 5 秒');
           break;
         case 'ArrowRight':
           seekBy(5);
+          toast('快进 5 秒');
           break;
-        case 'ArrowUp':
+        case 'ArrowUp': {
           e.preventDefault();
-          changeVolume(volume + 0.1);
+          const next = Math.min(1, volume + 0.1);
+          changeVolume(next);
+          toast(next === 0 ? '已静音' : `音量 ${Math.round(next * 100)}%`);
           break;
-        case 'ArrowDown':
+        }
+        case 'ArrowDown': {
           e.preventDefault();
-          changeVolume(volume - 0.1);
+          const next = Math.max(0, volume - 0.1);
+          changeVolume(next);
+          toast(next === 0 ? '已静音' : `音量 ${Math.round(next * 100)}%`);
           break;
+        }
         case 'f':
         case 'F':
           toggleFullscreen();
@@ -1062,11 +1120,10 @@ export function PlayerPage() {
           else if (epOpen) setEpOpen(false);
           break;
       }
-      pokeControls();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [togglePlay, seekBy, changeVolume, toggleFullscreen, pokeControls, volume, epOpen, dmOpen]);
+  }, [togglePlay, seekBy, changeVolume, toggleFullscreen, volume, epOpen, dmOpen]);
 
   useEffect(() => {
     const onFs = () => setIsFull(Boolean(document.fullscreenElement));
@@ -1095,6 +1152,20 @@ export function PlayerPage() {
     setNextTip(Boolean(nextEp) && remain > 0 && remain <= NEXT_TIP_SECONDS);
   };
 
+  // ===== 缓冲遮罩延迟显示（任务 93 无感切换）：预取命中时切集全程 <600ms，遮罩完全不出现，
+  // 消除"缓冲圈闪现"；加载确实超过 600ms 才显示遮罩提示。
+  // 注意必须位于下方 detailErr/!detail 提前 return 之前（Hooks 规则）
+  const [maskShown, setMaskShown] = useState(false);
+  const maskActive = (resolving || buffering) && !playErr;
+  useEffect(() => {
+    if (!maskActive) {
+      setMaskShown(false);
+      return;
+    }
+    const t = setTimeout(() => setMaskShown(true), 600);
+    return () => clearTimeout(t);
+  }, [maskActive]);
+
   // ===== 渲染 =====
   if (detailErr) return <ErrorTip message={detailErr} onRetry={() => window.location.reload()} />;
   if (!detail) return <Loading />;
@@ -1115,6 +1186,8 @@ export function PlayerPage() {
           {curEp ? <span className="pw-ep">第 {curEp.index} 集</span> : null}
         </div>
         <span className="pw-flex" />
+        {/* 画质档位 tag（任务 93）：低饱和配色，随控制栏显隐 */}
+        {qualityTag ? <span className={`pw-quality ${qualityTag.cls}`}>{qualityTag.text}</span> : null}
         <button
           className={`pw-btn${pinned ? ' on' : ''}`}
           onClick={togglePinned}
@@ -1147,6 +1220,7 @@ export function PlayerPage() {
         onWaiting={() => setBuffering(true)}
         onPlaying={() => {
           setBuffering(false);
+          setSwitchShot(null); // 新集首帧已渲染，撤掉末帧快照（无感切换收尾）
           retryRef.current = 0; // 起播成功，重置重试计数
           switchStartRef.current = 0; // 结算计时（预取窗口已固定 15s，实测值不再参与触发计算）
         }}
@@ -1173,8 +1247,12 @@ export function PlayerPage() {
         aria-hidden="true"
       />
 
-      {/* 遮罩层 */}
-      {resolving || (buffering && !playErr) ? (
+      {/* 切集末帧快照：位于遮罩层之前（mask 出现时覆盖它），playErr 时不显示 */}
+      {switchShot && !playErr ? (
+        <img className="player-switch-shot" src={switchShot} alt="" draggable={false} />
+      ) : null}
+      {/* 遮罩层（延迟 600ms 显示，防缓存命中的快速切集闪圈） */}
+      {maskShown ? (
         <div className="player-mask">
           <div className="player-spinner" />
           <p>{resolving ? '正在解析视频地址…' : '加载中…'}</p>

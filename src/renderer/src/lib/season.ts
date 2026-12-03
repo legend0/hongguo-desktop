@@ -239,6 +239,8 @@ const memberIndex = new Map<string, string>();
  * 双段全等排除「剧名之XXX」式连写蹭名；head/tail 分别去季标找回《反向拿捏2：…》
  * 这类季标内嵌主名的真同系列（任务 88 的整体全等会因主名内嵌季标漏掉它们）。
  * 残留：与当前剧完全同名的另一部影片无法靠标题区分，维持收录。
+ * 降级不缓存（任务 92）：官网搜索间歇 503 → App 端降级通道（channel='app'）召回差，
+ * 该通道的聚合结果残缺——不补第 2 页、不写缓存，让下次进入详情页时重新搜索自愈。
  * 漫画条目排除。排序：季数升序 → 同季显式季标在前 → 集数多在前。
  * @param current 当前剧卡片（结果集锚点，保证当前季一定在列）
  * @returns 同系列各季（含当前季）；搜索失败时仅返回 [当前季]
@@ -266,8 +268,12 @@ export async function fetchRelatedSeasons(current: DramaCard): Promise<DramaCard
   // 保证高度相关的变体出现在前两页；误命中由下方键全等过滤排除。
   const baseTitle = currentInfo.baseTitle;
   const page1 = await api.searchPage(baseTitle, 1);
+  // 降级通道判定（任务 92）：官网搜索间歇 503 时 dramaService 回退 App 端搜索，
+  // App 同词召回差（实测同词仅 2 条/页）→ 聚合结果残缺；残缺列表不补第 2 页、
+  // 也不写缓存，下次进详情页重新搜索自愈。
+  const degraded = page1.channel === 'app';
   let list = [...(page1.items ?? [])];
-  if (page1.hasMore && list.length >= 5) {
+  if (!degraded && page1.hasMore && list.length >= 5) {
     try {
       const page2 = await api.searchPage(baseTitle, 2);
       list = list.concat(page2.items ?? []);
@@ -306,8 +312,9 @@ export async function fetchRelatedSeasons(current: DramaCard): Promise<DramaCard
   const ordered = parsed.map((p) => p.card);
 
   // 只缓存多季结果：单项结果无缓存价值，缓存它只会让"本次搜索波动"变成"永久不显示"；
-  // 同时登记成员索引，系列内任一剧跳转都能命中同系列缓存
-  if (ordered.length > 1) {
+  // 降级通道（任务 92）同样不缓存——残缺列表固化 30 分钟会导致同季模块长期缺季；
+  // 正常通道缓存后登记成员索引，系列内任一剧跳转都能命中同系列缓存
+  if (ordered.length > 1 && !degraded) {
     seasonsCache.set(normBase, { list: ordered, at: Date.now() });
     for (const card of ordered) memberIndex.set(card.id, normBase);
   }

@@ -130,6 +130,8 @@ export interface SearchResultPage {
   items: RankItem[];
   totalCount?: number;
   hasMore: boolean;
+  /** 结果来源通道（任务 92）：web=官网搜索；app=官网失败后的 App 端降级（召回差，同季聚合不缓存） */
+  channel?: 'web' | 'app';
 }
 
 /** 榜单名次变化（App 端演员协议 rank_change 映射；1=升 2=降 3=平/新上榜） */

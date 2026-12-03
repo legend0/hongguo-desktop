@@ -84,7 +84,7 @@ declare module '@hongguo/server' {
     codec?: string;
     quality?: string;
     contentKeyHex?: string | null;
-    variants?: { quality?: string; codec?: string; url?: string }[];
+    variants?: { quality?: string; codec?: string; url?: string; width?: number; height?: number }[];
   }
 
   export interface RawActorRank {
@@ -130,7 +130,7 @@ declare module '@hongguo/server' {
 
   export interface DataServer {
     dramaService: {
-      search(keyword: string, page?: number): Promise<{ results?: RawCard[]; total?: number; hasMore?: boolean; error?: string }>;
+      search(keyword: string, page?: number): Promise<{ results?: RawCard[]; total?: number; hasMore?: boolean; error?: string; channel?: 'web' | 'app' }>;
       catalog(options?: { page?: number; category?: string; genre?: string }): Promise<CatalogResult>;
       getSeriesDetail(seriesId: string): Promise<RawDetail>;
       getWebDetailExtras(seriesId: string): Promise<RawWebDetailExtras>;

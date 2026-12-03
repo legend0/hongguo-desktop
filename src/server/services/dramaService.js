@@ -55,15 +55,24 @@ class DramaService {
     if (!cleanKw) return { results: [], total: 0, page, hasMore: false };
     const t0 = Date.now();
     logger.info('DramaService', `开始搜索短剧 keyword="${cleanKw}", page=${page}`);
-    try {
-      const res = await hgSearch.searchHongguo(cleanKw, { page });
-      if (res && Array.isArray(res.results) && res.success !== false) {
-        logger.info('DramaService', `Web端搜索成功 keyword="${cleanKw}": 返回 ${res.results.length} 部短剧, 耗时 ${Date.now() - t0}ms`);
-        return res;
+    // 官网搜索先重试一次再降级（任务 92）：官网接口间歇 503，而 App 端搜索召回差
+    // （同词仅 2 条/页且游标易失效），会导致详情页同季聚合残缺，优先保官网通道。
+    let webErr = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 600));
+      try {
+        const res = await hgSearch.searchHongguo(cleanKw, { page });
+        if (res && Array.isArray(res.results) && res.success !== false) {
+          logger.info('DramaService', `Web端搜索成功 keyword="${cleanKw}": 返回 ${res.results.length} 部短剧, 耗时 ${Date.now() - t0}ms${attempt > 0 ? '（第 2 次尝试）' : ''}`);
+          return res;
+        }
+        webErr = new Error('搜索响应结构异常');
+      } catch (e) {
+        webErr = e;
+        logger.warn('DramaService', `Web端搜索失败（第 ${attempt + 1} 次）keyword="${cleanKw}": ${e.message}`);
       }
-    } catch (e) {
-      logger.warn('DramaService', `Web端搜索失败，尝试回退至App端搜索: ${e.message}`);
     }
+    logger.warn('DramaService', `Web端搜索重试后仍失败，回退至App端搜索: ${webErr?.message ?? '未知错误'}`);
 
     // 回退到 App 端搜索
     try {
@@ -292,6 +301,9 @@ class DramaService {
       variants: Array.isArray(playInfo.variants) ? playInfo.variants.map(v => ({
         quality: v.quality,
         codec: v.codec,
+        // 分辨率（任务 93 画质徽标）：渲染层据此显示 1080P/720P 档位 tag
+        width: Number(v.width) || 0,
+        height: Number(v.height) || 0,
         url: v.url
       })) : []
     };

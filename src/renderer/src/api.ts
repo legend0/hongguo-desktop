@@ -26,6 +26,13 @@ import type {
 export interface PlayInfo {
   videoUrl: string;
   format: 'mp4' | 'm3u8' | 'unknown';
+  /** 画质徽标元数据（任务 93）：首选档位编码/分辨率，渲染层派生档位 tag */
+  meta?: {
+    codec?: string;
+    quality?: string;
+    width?: number;
+    height?: number;
+  };
 }
 
 /** 单条弹幕（time 为时间轴秒；likes 用于高赞优先与配色；mode 缺省右→左滚动） */

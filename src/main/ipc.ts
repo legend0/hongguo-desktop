@@ -18,6 +18,8 @@ import type {
   RankTab,
   SearchResultPage,
 } from '../renderer/src/types';
+// PlayInfo 定义在 api.ts（渲染层与主进程共用，含画质徽标 meta 字段）
+import type { PlayInfo } from '../renderer/src/api';
 import { RANK_TABS } from '../renderer/src/types';
 import { createPlayerWindow } from './playerWindow';
 
@@ -107,11 +109,13 @@ async function homeSections(): Promise<HomeSection[]> {
 
 async function searchPage(keyword: string, page: number): Promise<SearchResultPage> {
   const r = await hg.dramaService.search(keyword, page);
-  // 搜索结果带简介/标签/集数，按榜单条目映射，供搜索页行式（RankList）展示
+  // 搜索结果带简介/标签/集数，按榜单条目映射，供搜索页行式（RankList）展示；
+  // channel 标记来源通道（app=官网搜索降级，召回差），同季聚合据此决定是否缓存
   return {
     items: (r.results ?? []).map(toRankItem),
     totalCount: r.total || undefined,
     hasMore: Boolean(r.hasMore),
+    channel: r.channel === 'app' ? 'app' : 'web',
   };
 }
 
@@ -244,15 +248,25 @@ function ensureStreamServer(): Promise<void> {
 /** 播放元信息 + 流地址：先解析一次播放地址（快速失败给出可读错误），再发预取。
  *  nextVid：下一集 id，随本次批量取址一并解析并进入 entryCache，切集时零额外签名请求。
  *  allowHevc：渲染层 HEVC 硬解探测结果（false 时流地址追加 hevc=0，走 H264/转码兜底）。 */
-async function resolvePlay(seriesId: string, itemId: string, force?: boolean, nextVid?: string, allowHevc?: boolean): Promise<{ videoUrl: string; format: 'mp4' }> {
+async function resolvePlay(seriesId: string, itemId: string, force?: boolean, nextVid?: string, allowHevc?: boolean): Promise<{ videoUrl: string; format: 'mp4'; meta: PlayInfo['meta'] }> {
   assertId(seriesId, '剧集ID');
   await ensureStreamServer();
   const vid = String(itemId ?? '').trim();
   if (!/^\d{1,30}$/.test(vid)) throw new Error('无效的分集编号');
   const next = String(nextVid ?? '').trim();
   const nextArg = /^\d{1,30}$/.test(next) ? next : '';
+  let meta: PlayInfo['meta'];
   try {
-    await hg.dramaService.getPlayInfo(vid, '1080p', nextArg ? { nextVid: nextArg } : {});
+    const info = await hg.dramaService.getPlayInfo(vid, '1080p', nextArg ? { nextVid: nextArg } : {});
+    // 画质徽标元数据（任务 93）：取首选档位的编码/分辨率，渲染层结合 HEVC 探测结果
+    // 派生档位 tag（1080P/720P/转码）；CDN 排序可能改选同层其他节点，同层编码/分辨率一致
+    const top = info.variants?.[0];
+    meta = {
+      codec: top?.codec || info.codec,
+      quality: top?.quality || info.quality,
+      width: top?.width || 0,
+      height: top?.height || 0,
+    };
   } catch (e) {
     throw new Error(String((e as Error)?.message ?? e) || '未能解析到有效的播放地址');
   }
@@ -267,7 +281,7 @@ async function resolvePlay(seriesId: string, itemId: string, force?: boolean, ne
   if (force) params.push(`refresh=${Date.now()}`);
   if (allowHevc === false) params.push('hevc=0');
   const qs = params.length ? `?${params.join('&')}` : '';
-  return { videoUrl: `${streamBase}/stream/${streamToken}/${vid}${qs}`, format: 'mp4' };
+  return { videoUrl: `${streamBase}/stream/${streamToken}/${vid}${qs}`, format: 'mp4', meta };
 }
 
 // ===== 本地持久化（渲染层 zustand stores 用） =====

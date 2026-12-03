@@ -1863,22 +1863,23 @@ textarea:focus-visible {
 
 /* ===== Toast ===== */
 /* 注意不能复用 fadeUp：其 to{transform:none} 会覆盖 translateX(-50%) 导致不居中 */
-@keyframes toastUp {
-  from { opacity: 0; transform: translate(-50%, 18px); }
+/* ===== Toast（任务 93：顶部居中，避免底部 toast 遮挡字幕） ===== */
+@keyframes toastDown {
+  from { opacity: 0; transform: translate(-50%, -18px); }
   to { opacity: 1; transform: translate(-50%, 0); }
 }
 .toast {
   position: fixed;
-  bottom: 32px;
+  top: 32px;
   left: 50%;
   transform: translate(-50%, 0);
-  background: rgba(var(--shadow-rgb), 0.85);
+  background: rgba(var(--shadow-rgb), 0.36);
   color: #fff;
   font-size: 13px;
   padding: 10px 20px;
   border-radius: 20px;
   z-index: 100;
-  animation: toastUp 0.3s var(--ease) both;
+  animation: toastDown 0.3s var(--ease) both;
   pointer-events: none;
 }
 
@@ -1904,6 +1905,23 @@ textarea:focus-visible {
   z-index: 10;
 }
 .player-page.hide-cursor { cursor: none; }
+
+/* ===== 画质档位 tag（任务 93）：钉住按钮左侧，低饱和文字 + 低透明度底，
+ * 避免在视频画面上过于显眼；随顶部栏显隐 ===== */
+.pw-quality {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  background: rgba(var(--shadow-rgb), 0.35);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.pw-quality.q-hd { color: #a88fe0; }    /* 1080P：柔和紫 */
+.pw-quality.q-hd720 { color: #7ea8dd; } /* 720P：柔和蓝 */
+.pw-quality.q-sd { color: #9aa3ad; }    /* 更低档/自动：中性灰 */
+.pw-quality.q-tc { color: #d9a95c; }    /* 转码：柔和琥珀 */
 .player-page > video {
   position: absolute;
   inset: 0;
@@ -2051,6 +2069,18 @@ textarea:focus-visible {
   font-size: 13px;
 }
 
+/* ===== 切集末帧快照（任务 93 无感切换）：新源起播前冻结显示上一集最后一帧，
+ * 消除 video src 切换瞬间的清帧黑闪；新集 onPlaying 后由 React 移除 ===== */
+.player-switch-shot {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: var(--bg-video, #000);
+  pointer-events: none;
+}
+
 .player-spinner {
   width: 34px;
   height: 34px;
@@ -2090,12 +2120,12 @@ textarea:focus-visible {
 .next-ep-tip {
   position: absolute;
   left: 50%;
-  bottom: 72px; /* 避开底部控制栏区域 */
+  top: 32px; /* 任务 93：与全局 toast 同位（顶部居中），避免遮挡字幕 */
   transform: translateX(-50%);
   z-index: 19;
-  padding: 8px 18px;
-  border-radius: 999px;
-  background: rgba(var(--shadow-rgb), 0.72);
+  padding: 10px 20px; /* 与 toast 统一外观 */
+  border-radius: 20px;
+  background: rgba(var(--shadow-rgb), 0.36);
   color: #fff;
   font-size: 13px;
   letter-spacing: 0.5px;
