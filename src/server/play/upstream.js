@@ -10,14 +10,15 @@ const { deviceKey } = require('../native/device-session');
 const { playbackRequestV5, videoTabRequest, shortplayRequest, SHORTPLAY_APIS } = require('./requests');
 const { H264_CODECS, HEVC_CODECS, BYTEVC2_CODECS } = require('./entry');
 
-// 播放端点阶梯（currentApp 7.4.5.32 协议，对照 hongguoTV MobilePlayback.kt 2026-11 main：
-// 主通道 reading.snssdk.com preload/v1，备选 PlayRetryPlan hosts b/hl/lf 同路径；
-// 旧 player/v1 端点对 v5 签名已空响应淘汰）
+// 播放端点阶梯（currentApp 7.4.7.32 协议，对照 hongguoTV MobilePlayback.kt 2026-12 main：
+// 主通道 reading.snssdk.com video_model/v1（单集扁平 payload），备选 PlayRetryPlan hosts
+// b/hl/lf 同路径；旧批量 preload/v1 端点已空响应淘汰——上游注释明确"batch preload 端点
+// 同会话能播也返回空 body"（issue #179），player/v1 更早淘汰）
 const VIDEO_APIS = [
-    'https://reading.snssdk.com/novel/player/multi_video_model/preload/v1',
-    'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/preload/v1',
-    'https://api5-normal-hl.fqnovel.com/novel/player/multi_video_model/preload/v1',
-    'https://api5-normal-lf.fqnovel.com/novel/player/multi_video_model/preload/v1',
+    'https://reading.snssdk.com/novel/player/video_model/v1/',
+    'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_model/v1/',
+    'https://api5-normal-hl.fqnovel.com/novel/player/video_model/v1/',
+    'https://api5-normal-lf.fqnovel.com/novel/player/video_model/v1/',
 ];
 
 const entryCache = new Map();
@@ -163,6 +164,16 @@ async function runPlaybackSteps(steps, vid, payload, device, execRequestJson, de
                     }
                     throw Object.assign(new Error('App 接口暂未提供本集播放信息'), { code: 'BUSINESS_REJECTED' });
                 }
+                // 单集扁平响应归一（currentApp video_model/v1：data.video_model 直挂）：
+                // 包装为播放阶梯统一形态 { data: { [vid]: { video_model } } }，
+                // 使缓存写入/命中判断/entry 解析与批量形态共用同一条下游链路
+                const flatModel = resp?.data?.video_model;
+                if (flatModel) {
+                    const normalized = { code: 0, data: { [vid]: { video_model: flatModel } } };
+                    cacheResponseEntries(normalized);
+                    setPreferredRoute(devKey, 'multi', step.apiBase);
+                    return { response: normalized, allEmpty: false };
+                }
                 cacheResponseEntries(resp);
                 const dataEntries = resp?.data?.['1004'] || resp?.data;
                 const hasEntry = Boolean(dataEntries?.[vid] || entryCache.get(vid)?.entry);
@@ -260,7 +271,7 @@ function isBytevc2OnlyModel(entry) {
  * ByteVC2 专属兜底重取（参考 hongguoTV ac3a1e2e / v0.16.13）：
  * video_tab 兜底常返回 ByteVC2 专属编码模型（电视端无法解码）；桌面端虽有 ffmpeg 转码
  * 通道但成本高——此场景下用同身份对备用域名（sinfonlineb，播放域未用过的集群）重取一次
- * 移动端 multi_video_model，若返回含 H264/HEVC 可直解/硬解档位的条目则替代使用；
+ * 移动端单集模型（video_model/v1），若返回含 H264/HEVC 可直解/硬解档位的条目则替代使用；
  * 失败（网络/业务码/结构不符/仍为 ByteVC2 专属）返回 null 沿用 video_tab 模型。
  * 任务 63 风暴治理约束：仅在"阶梯全空 + video_tab 兜底且 ByteVC2 专属"的窄场景多 1 个请求。
  * @param {string} vid - 当前分集编号
@@ -275,7 +286,7 @@ function isBytevc2OnlyModel(entry) {
 async function retryMultiModelAlternateHost(vid, payload, device, execRequestJson, deadline, signal) {
     try {
         const signed = playbackRequestV5(payload, device,
-            'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/preload/v1');
+            'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_model/v1/');
         const resp = await execRequestJson(signed.url, { method: 'POST', headers: signed.headers, data: signed.body }, deadline, signal);
         if (Number(resp?.Code || resp?.code || 0) !== 0) return null;
         const dataEntries = resp?.data?.['1004'] || resp?.data;
@@ -330,9 +341,11 @@ let deviceProvenGood = false;
  * 业务码 10001/10002/110001（参考 14771e0）视为设备身份被拒，走阶梯下一轮换设备；
  * 上游显式限流（Retry-After，参考 478f006）直接终止本轮，不换设备不烧注册配额。
  * @param {string} vid - 分集编号
- * @param {string[]} batch - 本次批量取址的分集编号列表（首元素为 vid）
  * @param {boolean} refresh - 是否强制刷新（绕过缓存与在途共享）
  * @param {AbortSignal} callerSignal - 调用方中止信号
+ * @param {{speculative?: boolean}} [opts] - speculative=true 时为后台预取模式：
+ *   只用当前设备打通道阶梯，不触发 video_tab 兜底与任何设备恢复/注册阶梯（对齐上游
+ *   streamLadderWithCompatibility speculative 语义），空响应直接上抛由调用方静默
  * @returns {Promise<Object>} 上游分集条目（含 video_model）
  * @throws {Error} 三轮设备阶梯耗尽后上抛 lastError 或 MISSING_MODEL
  */
@@ -341,7 +354,7 @@ const POOL_ROTATE_GUARD_MS = 5 * 60 * 1000;
 /** 上次设备池轮换时间戳 */
 let lastPoolRotateAt = 0;
 
-async function resolveUpstreamEntry(vid, batch, refresh, callerSignal) {
+async function resolveUpstreamEntry(vid, refresh, callerSignal, { speculative = false } = {}) {
     if (refresh) {
         entryCache.delete(vid);
         inFlightEntryRequests.delete(vid);
@@ -356,12 +369,14 @@ async function resolveUpstreamEntry(vid, batch, refresh, callerSignal) {
 
     const job = { controller, waiters: new Set(), promise: null };
     job.promise = (async () => {
-        // currentApp 协议 payload（对照 hongguoTV MobilePlayback.kt currentApp 分支）：
-        // device_level 1→2、dr_scene 'player'→'preload'，其余字段与官方抓包一致
+        // currentApp 协议 payload（对照 hongguoTV MobilePlayback.kt currentApp 分支，2026-12）：
+        // 单集扁平结构（video_id 直挂顶层，device_level 4 / source 4，无 biz_param/dr_scene）；
+        // 批量 preload payload 已被网关空响应拒绝。随行预取分集改由 prefetchEntries
+        // 在主集成功后逐集补取（speculative 模式）
         const payload = JSON.stringify({
-            biz_param: { detail_page_version: 0, device_level: 2, disable_digg_stat: false, disable_video_relate_book: false, need_all_video_definition: true, need_mp4_align: false, use_os_player: false, use_server_dns: false, video_platform: 1024 },
-            mixed_video_id_map: { '1004': batch },
-            dr_scene: 'preload',
+            video_id: vid, video_id_type: 0, device_level: 4,
+            need_all_video_definition: true, need_mp4_align: false,
+            use_os_player: false, video_platform: 1024, source: 4, from_video_id: '',
         });
         const playbackId = crypto.randomUUID();
         // 传输层（requestJson）留在 app-source：设备会话注入/Cookie 合并对全接口统一生效
@@ -397,7 +412,7 @@ async function resolveUpstreamEntry(vid, batch, refresh, callerSignal) {
 
         let result = null;
         try {
-            result = await runDeviceSteps(device);
+            result = await runDeviceSteps(device, { syncRetry: !speculative });
         } catch (err) {
             if (err.code !== 'DEVICE_REJECTED') throw err;
             // 业务码 10001/10002/110001（参考 14771e0 DeviceRejectedException）：当前设备
@@ -409,8 +424,8 @@ async function resolveUpstreamEntry(vid, batch, refresh, callerSignal) {
         }
         // video_tab 同身份兜底（参考 478f006）：首轮阶梯空响应时，先用当前注册身份
         // GET 重查一次当前集；限流（RATE_LIMITED）已在上方抛出不会进入本兜底；
-        // 兜底失败（返回 null）则继续走原有设备阶梯
-        if (!result.response && result.allEmpty) {
+        // 兜底失败（返回 null）则继续走原有设备阶梯；speculative 预取模式跳过（不烧兜底请求）
+        if (!result.response && result.allEmpty && !speculative) {
             const tabResp = await tryVideoTabFallback(vid, device, execRequestJson, deadline, internalSignal);
             if (tabResp) {
                 // ByteVC2 专属兜底重取（参考 ac3a1e2e / v0.16.13）：tab 模型仅含 ByteVC2 时，
@@ -426,14 +441,14 @@ async function resolveUpstreamEntry(vid, batch, refresh, callerSignal) {
                 result = { response: finalResp, allEmpty: false };
             }
         }
-        if (!result.response && result.allEmpty && typeof getPlaybackDevice.fallbackToDefault === 'function'
+        if (!result.response && result.allEmpty && !speculative && typeof getPlaybackDevice.fallbackToDefault === 'function'
             && DEFAULT_VERIFIED_DEVICE && device?.device_id !== DEFAULT_VERIFIED_DEVICE.device_id) {
             // 任务 53：全部通道空响应且当前设备非基准设备 → 切内置基准设备重试（不消耗注册配额）；
             // 任务 63：基准设备只试主端点一次（基准身份大概率同样被标记，不值得多烧请求）
             logger.warn('AppSource', `播放通道空响应，切换至基准设备重试... [${diag(result.lastError || {})}]`);
             result = await runDeviceSteps(getPlaybackDevice.fallbackToDefault(), { singleStep: true, syncRetry: false });
         }
-        if (!result.response && result.allEmpty) {
+        if (!result.response && result.allEmpty && !speculative) {
             // 设备池轮换（参考 zfdang #108）：空响应场景下，切到"有成功取流历史"的池内
             // 老设备（上游已信任过的身份，cookie/统计随池无损恢复）比注册全新设备可靠
             // 且零注册配额；5 分钟内最多轮换一次防连环失败风暴。切到池设备后单步重试一次。
@@ -449,7 +464,7 @@ async function resolveUpstreamEntry(vid, batch, refresh, callerSignal) {
                 }
             }
         }
-        if (!result.response && result.allEmpty) {
+        if (!result.response && result.allEmpty && !speculative) {
             // 任务 53：终局恢复——注册全新匿名设备再试一轮（实测可恢复）。
             // 任务 63：换机上限于 2 台（对齐 openhongguo defaultDeviceResets=2），
             // 当前设备 + 基准设备已构成 2 轮，注册新设备为最后一轮；仍空响应则直接报错，
@@ -482,4 +497,20 @@ async function resolveUpstreamEntry(vid, batch, refresh, callerSignal) {
     return await waitForInFlightEntry(job, callerSignal);
 }
 
-module.exports = { resolveUpstreamEntry, clearEntryCache, buildPlaybackSteps, entryCache };
+/**
+ * 后台预取分集（speculative 模式）：主集解析成功后对随行 nextVid(s) 逐集补取进 entryCache
+ *（单集扁平协议下批量 payload 已不可用，替代原「批量请求顺带返回」的预取方式）。
+ * 只用当前设备打通道阶梯，不触发 video_tab 兜底与设备恢复/注册阶梯，失败静默。
+ * @param {string[]} vids - 待预取的分集编号列表
+ * @param {AbortSignal} [signal] - 中止信号
+ * @returns {void}
+ */
+function prefetchEntries(vids, signal) {
+    for (const raw of Array.isArray(vids) ? vids : []) {
+        const key = String(raw || '');
+        if (!/^\d{1,30}$/.test(key) || entryCache.has(key) || inFlightEntryRequests.has(key)) continue;
+        void resolveUpstreamEntry(key, false, signal, { speculative: true }).catch(() => { /* 预取失败静默 */ });
+    }
+}
+
+module.exports = { resolveUpstreamEntry, clearEntryCache, buildPlaybackSteps, prefetchEntries, entryCache };

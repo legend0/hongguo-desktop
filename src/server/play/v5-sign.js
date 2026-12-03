@@ -5,7 +5,8 @@
 // zfdang/hongguo-open-player PR#106 commit 48f956f.
 // Crypto tables and SDK protocol constants below are not user credentials.
 //
-// Scope: ONLY the /novel/player/multi_video_model/player/v1 playback endpoint.
+// Scope: ONLY the currentApp playback endpoints (/novel/player/video_model/v1/ POST,
+// /reading/bookapi/video_tab GET, /reading/bookapi/directory/all_items GET).
 // Search/catalogue/detail endpoints keep the legacy v3 signer in app-source.js.
 const crypto = require('node:crypto');
 const sm3 = require('../native/sm3');
@@ -38,9 +39,10 @@ function upperHex(data) { return data.toString('hex').toUpperCase(); }
 // ---------- V5Constants.kt ----------
 const V5_MAGIC = Buffer.from('2d4b4fca49750d433fb5ae2c226dcc56', 'hex');
 const V5_LICENSE = '646637794';
-// medusa wire 字段 21：对照 hongguoTV V5Constants.kt（v04.10.03，7.4.5.32 App/SDK 抓包）——
-// 同请求 A/B 实测 377 返回 200/0B 空响应，312 恢复正常（issue #102 样本复现）
-const V5_FIELD21 = 312;
+// medusa wire 字段 21：对照 hongguoTV V5Constants.kt（2026-12 main，issue #179）——
+// 7.4.7.32 官方实际网络请求用 369（zigzag 738）；直调 SDK 仍发 312，但该形态已被网关
+// 以 200/0B 空响应拒绝（上游隔离替换实测；2026-11 的 312 修复自 2026-12 起失效）
+const V5_FIELD21 = 369;
 const V5_SIGN_KEY = Buffer.from(
     'b23c2a470a20d105dc3f8c4438f8272ed46d6c89ffdcdedd5108698d26e9489d', 'hex');
 const V5_SBOX = Buffer.from(

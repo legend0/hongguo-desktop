@@ -6,7 +6,7 @@ const logger = require('../services/logger');
 const { getPlaybackDevice, DEFAULT_PROFILE } = require('../native/playback-device');
 const { normalizeDownloadQuality } = require('../native/download-quality');
 const { resolveViaOpenhongguo } = require('../native/openhongguo-fallback');
-const { resolveUpstreamEntry, clearEntryCache, entryCache } = require('./upstream');
+const { resolveUpstreamEntry, clearEntryCache, entryCache, prefetchEntries } = require('./upstream');
 const { parseEntryPlayInfo, isHevcCodec } = require('./entry');
 
 /** 取址失败熔断：滑动窗口时长（仅统计 EMPTY_RESPONSE / BUSINESS_REJECTED 两类"服务端拒绝"失败） */
@@ -151,13 +151,15 @@ async function fetchAppPlayUrlInner(vid, options = {}) {
         }
     }
 
-    const batch = [vid];
-    const extra = Array.isArray(options.nextVids) ? options.nextVids : options.nextVid ? [options.nextVid] : [];
-    for (const next of extra) {
+    // 随行预取分集（nextVid/nextVids，≤3 个）：单集扁平协议下由主集成功后
+    // prefetchEntries 后台逐集补取进 entryCache（speculative 模式，不触发设备恢复）
+    const extras = [];
+    const requested = Array.isArray(options.nextVids) ? options.nextVids : options.nextVid ? [options.nextVid] : [];
+    for (const next of requested) {
         const nVid = String(next || '');
-        if (/^\d{1,30}$/.test(nVid) && !batch.includes(nVid)) {
-            batch.push(nVid);
-            if (batch.length >= 4) break;
+        if (/^\d{1,30}$/.test(nVid) && nVid !== vid && !extras.includes(nVid)) {
+            extras.push(nVid);
+            if (extras.length >= 3) break;
         }
     }
 
@@ -165,7 +167,8 @@ async function fetchAppPlayUrlInner(vid, options = {}) {
     // （clean-room 签名 + 独立匿名设备，内部自带换机互斥与 2 台上限）解析一次；
     // 仅空响应类失败才兜底（业务拒绝/编码不支持等设备无关错误直接上抛）
     try {
-        const currentEntry = await resolveUpstreamEntry(vid, batch, options.refresh === true, signal);
+        const currentEntry = await resolveUpstreamEntry(vid, options.refresh === true, signal);
+        prefetchEntries(extras, signal);
         return await parseEntryPlayInfo(vid, currentEntry, requestedQuality, allowLowerQuality, deadline, signal, options.allowBytevc2 === true, allowHevc, allowHevcTranscode, getPlaybackDevice.currentProfile?.() || DEFAULT_PROFILE);
     } catch (error) {
         if (error.code !== 'EMPTY_RESPONSE' && error.code !== 'MISSING_MODEL') throw error;

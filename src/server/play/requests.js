@@ -8,12 +8,12 @@ const { PlayerSigner } = require('../native/argus');
 const { signPlaybackV5 } = require('./v5-sign');
 const { pythonUrlEncode } = require('./util');
 
-// v5 播放 query 固定参数：官方 7.4.5.32 update_64 渠道 + Redmi 25053RT47C 机型
-// （对照 hongguoTV MobilePlayback.kt currentApp 分支，2026-11 最新 main；
-//  旧 7.4.3.32 vivo/PGT-AN10 player/v1 协议已被上游风控空响应，不再使用）
+// v5 播放 query 固定参数：官方 7.4.7.32 update_64 渠道 + Redmi 25053RT47C 机型
+// （对照 hongguoTV MobilePlayback.kt currentApp 分支，2026-12 main；
+//  7.4.5.32 档连同 medusa 字段 21=312 已被网关空响应淘汰，issue #179）
 const V5_PLAYBACK_QUERY = {
-    aid: '8662', app_name: 'novelread', version_code: '74532', version_name: '7.4.5.32',
-    update_version_code: '74532', manifest_version_code: '74532',
+    aid: '8662', app_name: 'novelread', version_code: '74732', version_name: '7.4.7.32',
+    update_version_code: '74732', manifest_version_code: '74732',
     os: 'android', ssmix: 'a', channel: 'update_64', device_platform: 'android',
     device_type: '25053RT47C', device_brand: 'Redmi', os_version: '16', os_api: '36',
     ac: 'wifi', language: 'zh', host_abi: 'arm64-v8a',
