@@ -2,6 +2,7 @@ import { useParams, Link } from 'react-router-dom';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useAsync } from '../hooks/useAsync';
+import { useHeroParallax } from '../hooks/useHeroParallax';
 import { api } from '../api';
 import { useFavorites, useHistory } from '../stores';
 import { Cover } from '../components/Cover';
@@ -57,6 +58,9 @@ export function DetailPage() {
   const [castCanR, setCastCanR] = useState(false);
   /** 背景图 portal 容器（.hero-layer，铺满右侧整列含顶部控制栏） */
   const [heroLayer, setHeroLayer] = useState<HTMLElement | null>(null);
+  // 大图鼠标跟随微视差（任务 94）：translate 直接挂在 img 上，与 CSS transform: scale(1.15)
+  // 独立属性叠加；±22/±14px 在 scale 1.15×600px 过扫描余量（≈45px/≈90px）内，防露白
+  const parRef = useHeroParallax<HTMLImageElement>(22, 14);
   /** 同系列各季（含当前季，季数升序；null = 未加载完成或不适用） */
   const [seasons, setSeasons] = useState<DramaCard[] | null>(null);
   /** 分季请求竞态计数：快速切换剧目时丢弃过期结果 */
@@ -181,7 +185,7 @@ export function DetailPage() {
       {heroLayer
         ? createPortal(
             <div className="dt-hero-bg" aria-hidden="true">
-              <img src={data.backgroundImage || data.coverUrl} alt="" draggable={false} referrerPolicy="no-referrer" />
+              <img ref={parRef} src={data.backgroundImage || data.coverUrl} alt="" draggable={false} referrerPolicy="no-referrer" />
             </div>,
             heroLayer,
           )

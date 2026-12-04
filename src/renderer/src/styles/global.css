@@ -1002,6 +1002,13 @@ textarea:focus-visible {
   position: absolute;
   inset: 0;
 }
+/* 视差位移层（任务 94）：只承载 slides（scrim 保持静止），translate 由
+   useHeroParallax 写入（鼠标跟随微视差），与 img 的 kenBurns transform 动画独立叠加 */
+.hero-par {
+  position: absolute;
+  inset: 0;
+  will-change: translate;
+}
 .hero-slide {
   position: absolute;
   inset: 0;
@@ -1014,7 +1021,8 @@ textarea:focus-visible {
   height: 100%;
   object-fit: cover;
   object-position: center 26%;
-  transform: scale(1.04);
+  /* 基础放大 1.06：为视差位移留出顶部过扫描余量（任务 94，配合 kenBurns 上限 1.14） */
+  transform: scale(1.06);
   display: block;
   /* 由上往下渐变透明：顶部保持完整，向下快速加深后化进背景。
      曲线比线性更陡，保证 banner 文案区（左侧下半）与正文区都有足够对比度。 */
@@ -1062,8 +1070,8 @@ textarea:focus-visible {
     );
 }
 @keyframes kenBurns {
-  from { transform: scale(1.02); }
-  to { transform: scale(1.1); }
+  from { transform: scale(1.06); }
+  to { transform: scale(1.14); }
 }
 
 /* ===== 首页 Banner 轮播（只承载文案与指示器，图片在主视觉层） ===== */

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { useAsync } from '../hooks/useAsync';
+import { useHeroParallax } from '../hooks/useHeroParallax';
 import { api } from '../api';
 import { useHistory } from '../stores';
 import { fetchRecommendations } from '../recommend';
@@ -25,6 +26,9 @@ function Banner({ slides }: { slides: { item: DramaCard; section: string }[] }) 
   const [idx, setIdx] = useState(0);
   const [paused, setPaused] = useState(false);
   const [layer, setLayer] = useState<HTMLElement | null>(null);
+  // 大图鼠标跟随微视差（任务 94）：slides 包一层 .hero-par 承载 translate 位移，
+  // 与 img 上的 kenBurns 缩放动画叠加不冲突；scrim 保持静止（顶部压暗位置不动）
+  const parRef = useHeroParallax<HTMLDivElement>(14, 9);
   // KeepAlive 缓存层激活状态：失活（跳详情）时暂停轮播并撤掉 hero-layer 的 portal，
   // 避免 banner 图残留在详情页背景上（任务 79）
   const active = useCacheActive();
@@ -46,18 +50,20 @@ function Banner({ slides }: { slides: { item: DramaCard; section: string }[] }) 
       {layer && active
         ? createPortal(
             <div className="hero-bg" aria-hidden="true">
-              {slides.map(({ item }, i) => (
-                <div key={item.id} className={`hero-slide${i === idx ? ' on' : ''}`}>
-                  {item.coverUrl ? (
-                    <img
-                      src={item.coverUrl}
-                      alt=""
-                      loading={i === 0 ? 'eager' : 'lazy'}
-                      draggable={false}
-                    />
-                  ) : null}
-                </div>
-              ))}
+              <div className="hero-par" ref={parRef}>
+                {slides.map(({ item }, i) => (
+                  <div key={item.id} className={`hero-slide${i === idx ? ' on' : ''}`}>
+                    {item.coverUrl ? (
+                      <img
+                        src={item.coverUrl}
+                        alt=""
+                        loading={i === 0 ? 'eager' : 'lazy'}
+                        draggable={false}
+                      />
+                    ) : null}
+                  </div>
+                ))}
+              </div>
               <div className="hero-scrim" />
             </div>,
             layer,
