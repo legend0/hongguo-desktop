@@ -8,7 +8,7 @@ export function toast(message: string): void {
   window.dispatchEvent(new CustomEvent(EVT, { detail: { id: ++counter, message } }));
 }
 
-export function ToastHost() {
+export function ToastHost({ position = 'bottom' }: { position?: 'bottom' | 'top' }) {
   const [items, setItems] = useState<{ id: number; message: string }[]>([]);
 
   useEffect(() => {
@@ -24,7 +24,8 @@ export function ToastHost() {
   return (
     <>
       {items.map((it) => (
-        <div key={it.id} className="toast">
+        // 主窗口底部居中 / 播放器窗口顶部居中（任务 98，由挂载处传入 position）
+        <div key={it.id} className={position === 'top' ? 'toast toast-top' : 'toast'}>
           {it.message}
         </div>
       ))}

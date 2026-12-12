@@ -1878,9 +1878,16 @@ textarea:focus-visible {
   from { opacity: 0; transform: translate(-50%, -18px); }
   to { opacity: 1; transform: translate(-50%, 0); }
 }
+
+@keyframes toastUp {
+  from { opacity: 0; transform: translate(-50%, 18px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+/* 主窗口 toast：底部居中（任务 98） */
 .toast {
   position: fixed;
-  top: 32px;
+  bottom: 32px;
   left: 50%;
   transform: translate(-50%, 0);
   background: rgba(var(--shadow-rgb), 0.36);
@@ -1889,8 +1896,15 @@ textarea:focus-visible {
   padding: 10px 20px;
   border-radius: 20px;
   z-index: 100;
-  animation: toastDown 0.3s var(--ease) both;
+  animation: toastUp 0.3s var(--ease) both;
   pointer-events: none;
+}
+
+/* 播放器窗口 toast：顶部居中（任务 98；不遮挡底部控制栏） */
+.toast.toast-top {
+  bottom: auto;
+  top: 32px;
+  animation: toastDown 0.3s var(--ease) both;
 }
 
 /* ===== 降低动态偏好（视觉规范 §4.5） ===== */

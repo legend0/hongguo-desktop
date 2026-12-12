@@ -115,7 +115,7 @@ function RootLayout() {
     return (
       <div className="app app-player">
         {plainRoutes}
-        <ToastHost />
+        <ToastHost position="top" />
       </div>
     );
   }
