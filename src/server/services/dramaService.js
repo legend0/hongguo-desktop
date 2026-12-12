@@ -254,7 +254,7 @@ class DramaService {
 
   /**
    * 分类列表实际拉取（无去重，供 catalog 包装调用）。
-   * Web 页面嗅探 ∥ App 端目录竞速（嗅探先行 3s，先成功者胜出，任务 97 体验优化）。
+   * 接口优先：App 签名目录（genres/分页齐备）→ Web 页面卡片 DOM 备用（任务 98 回归修正）。
    * @param {number} page - 页码
    * @param {string} category - 分类标识
    * @param {string} genre - 题材筛选
@@ -268,44 +268,33 @@ class DramaService {
     let winner = null;
     let lastErr = null;
 
-    // Web 页面嗅探 ∥ App 端目录竞速（任务 97 体验优化）：嗅探先行 3s，先成功者胜出
-    if (hgSniff.sniffAvailable()) {
-      const listPath = `${String(category).startsWith('hot-') ? '/rank/' : '/category/'}${category}`;
-      const runSniff = async () => {
-        const { cards } = await hgSniff.sniffListDom(listPath);
+    // 接口优先（任务 99 全局策略）：App 签名目录 = 结构化接口通道（genres 子分类/分页/
+    // 题材筛选齐备，任务 98 回归实证 Web 卡片通道丢 genres/分页）；官网分类数据无公开
+    // /api，页面卡片 DOM 仅作 App 失败时的备用（嗅探备用层，支持 ?page=N 与子路径子分类）
+    try {
+      winner = { tag: 'app', value: await this.runAppCatalog(page, category, genre, t0) };
+    } catch (e) {
+      e.fromApp = true;
+      lastErr = e;
+      logger.warn('DramaService', `App端目录失败 category=${category}: ${e.message}`);
+    }
+
+    if (!winner && hgSniff.sniffAvailable() && lastErr?.code !== 'APP_CURSOR') {
+      const subPath = `${String(category).startsWith('hot-') ? '/rank/' : '/category/'}${category}${genre ? `/${genre}` : ''}`;
+      try {
+        const { cards } = await hgSniff.sniffListDom(`${subPath}?page=${page}`);
         const res = hgWebList.parseListCards(cards, { page });
-        if (!res.results.length && page === 1) throw new Error('Web页面零卡片');
-        return res;
-      };
-      const runApp = async () => {
-        await new Promise((r) => setTimeout(r, HEDGE_STAGGER_MS));
-        try {
-          return await this.runAppCatalog(page, category, genre, t0);
-        } catch (e) {
-          e.fromApp = true;
-          throw e;
-        }
-      };
-      try {
-        winner = await firstFulfilled([
-          runSniff().then((value) => ({ tag: 'sniff', value })),
-          runApp().then((value) => ({ tag: 'app', value })),
-        ]);
+        if (res.results.length) winner = { tag: 'sniff', value: res };
+        else lastErr = lastErr ?? new Error('Web页面零卡片');
       } catch (e) {
         lastErr = e;
-        logger.warn('DramaService', `列表竞速均失败 category=${category}: ${e.message}`);
-      }
-    } else {
-      try {
-        winner = { tag: 'app', value: await this.runAppCatalog(page, category, genre, t0) };
-      } catch (e) {
-        lastErr = e;
+        logger.warn('DramaService', `Web页面列表失败 category=${category}: ${e.message}`);
       }
     }
 
     if (winner?.value) {
       const res = winner.value;
-      logger.info('DramaService', `列表竞速胜出=${winner.tag === 'sniff' ? 'Web页面' : 'App'} category=${category}: 返回 ${res.results.length} 部短剧, 耗时 ${Date.now() - t0}ms`);
+      logger.info('DramaService', `分类列表通道=${winner.tag === 'sniff' ? 'Web页面(备用)' : 'App目录(接口)'} category=${category}: 返回 ${res.results.length} 部短剧, 耗时 ${Date.now() - t0}ms`);
       this.setCatalogCache(cacheKey, res);
       return res;
     }
