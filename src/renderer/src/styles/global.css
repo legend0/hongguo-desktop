@@ -215,6 +215,8 @@ textarea:focus-visible {
   flex-shrink: 0;
   border-bottom: 1px solid var(--divider);
   -webkit-app-region: drag;
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
 }
 .topbar button, .topbar input, .topbar .search-box { -webkit-app-region: no-drag; }
 /* 图标按钮统一 32×32 / 8px 圆角，与导航项、输入框同一套控件语言 */

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { IconFilm } from './Icons';
 
 interface EmptyStateProps {
@@ -20,9 +20,28 @@ export function EmptyState({ icon, text, sub, children }: EmptyStateProps) {
   );
 }
 
-/** 加载占位 */
-export function Loading() {
-  return <div className="spinner" aria-label="加载中" />;
+/**
+ * 加载占位（慢加载提示）。
+ * 服务端为三层链路（官网直连/页面嗅探/App 竞速），降级时存在叠加等待；
+ * 超过 2.5s 显示提示文案，降低用户对多通道切换的等待焦虑。
+ * @param {{hint?: string}} props - 自定义提示文案（缺省为多通道并行提示）
+ */
+export function Loading({ hint }: { hint?: string }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), 2500);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+      <div className="spinner" aria-label="加载中" />
+      {slow ? (
+        <div style={{ fontSize: 12, color: 'var(--text-tertiary, #888)' }}>
+          {hint ?? '加载较慢，正在多通道并行获取…'}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 /** 错误占位（含重试） */

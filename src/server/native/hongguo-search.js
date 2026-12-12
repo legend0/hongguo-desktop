@@ -14,7 +14,8 @@ const SEARCH_ENDPOINT = `${SITE_ORIGIN}/api/search/result`;
 const SEARCH_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
 const DEFAULT_TIMEOUT_MS = 10000;
-const DEFAULT_RETRIES = 1;
+// 官网接口间歇 503（任务 95）：单次 searchHongguo 内部共 3 次尝试（退避 400/800ms）
+const DEFAULT_RETRIES = 2;
 const RETRY_DELAY_MS = 400;
 const CACHE_TTL_MS = 60 * 1000;
 const CACHE_LIMIT = 30;
@@ -78,7 +79,15 @@ function tagsOf(video) {
   return tags;
 }
 
-/** 把接口返回的 searchList 转成应用内统一的搜索结果结构。 */
+/**
+ * 把接口返回的 searchList 转成应用内统一的搜索结果结构。
+ * 信任官网语义召回（官网网页端即原样展示全部条目，任务 95），不做逐条字面过滤；
+ * 仅保留"首页零命中判空"安全网，防止官网在无召回时填充热门剧占位。
+ * @param {object|string|null} payload - 官网搜索接口原始响应
+ * @param {{keyword?: string}} [context] - 解析上下文（含搜索词，供安全网判定）
+ * @returns {{results: Array<object>, total: number, totalPages: number, page: number, hasMore: boolean}} 统一搜索结果
+ * @throws {HongguoSearchError} 响应为空/返回网页内容/结构异常/条目无法识别时抛出
+ */
 function parseSearchResponse(payload, { keyword = '' } = {}) {
   if (payload == null || payload === '') {
     throw new HongguoSearchError('搜索响应为空', 'upstream');
@@ -107,8 +116,6 @@ function parseSearchResponse(payload, { keyword = '' } = {}) {
     if (!/^\d{6,}$/.test(seriesId) || !title || seen.has(seriesId)) continue;
     seen.add(seriesId);
     recognizedCount++;
-    if (!matchesSearchKeyword(keyword, title, item?.name, video?.series_intro,
-      video?.tags, video?.category_list, video?.celebrities)) continue;
     results.push({
       series_id: seriesId,
       series_title: title,
@@ -126,7 +133,11 @@ function parseSearchResponse(payload, { keyword = '' } = {}) {
   const total = Number(payload.totalCount);
   const totalPages = Number(payload.totalPages);
   const page = Number(payload.pageNum);
-  if (!results.length) {
+  // 安全网：官网接口在无召回时可能填充热门剧占位。仅当首页全部条目的标题/简介/标签
+  // 均不含搜索词字面时才判空；其余情况直接信任官网召回（任务 95）。
+  const stuffed = page === 1 && results.length > 0 &&
+    !results.some((r) => matchesSearchKeyword(keyword, r.series_title, r.description, r.tags));
+  if (!results.length || stuffed) {
     return { results: [], total: 0, totalPages: 0, page: page >= 1 ? page : 1, hasMore: false };
   }
   return {
