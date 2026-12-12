@@ -37,7 +37,23 @@ async function searchSuggest(keyword) {
     headers: { 'user-agent': WEB_UA, accept: 'application/json' },
     responseType: 'json',
   });
-  const list = Array.isArray(res.data?.suggestionList) ? res.data.suggestionList : [];
+  const items = parseSuggestionList(res.data, kw);
+  cache.set(kw, { at: Date.now(), items });
+  // LRU 上限（任务 87）：关键词空间无界，超出淘汰最旧的缓存条目
+  while (cache.size > 50) cache.delete(cache.keys().next().value);
+  logger.info('HongguoWebSuggest', `搜索联想完成 keyword="${kw}": ${items.length} 条`);
+  return items;
+}
+
+/**
+ * 解析官网联想响应（suggestionList → 统一条目结构）。
+ * 供直连请求与页面内直调（任务 99 sniffApi）共用。
+ * @param {object} data - /api/search/suggestion 响应 JSON
+ * @param {string} kw - 关键词（日志用）
+ * @returns {Array<{kind: 'drama'|'keyword', name: string, keyword: string, coverUrl?: string, totalEpisodes?: number, heatText?: string, categories?: string[]}>}
+ */
+function parseSuggestionList(data, kw) {
+  const list = Array.isArray(data?.suggestionList) ? data.suggestionList : [];
 
   const items = [];
   const seenKeys = new Set(); // 同一条目可能在 suggestionList 中重复出现（剧集按 series_id、关键词按文案去重）
@@ -66,12 +82,7 @@ async function searchSuggest(keyword) {
       items.push({ kind: 'keyword', name, keyword: name });
     }
   }
-
-  cache.set(kw, { at: Date.now(), items });
-  // LRU 上限（任务 87）：关键词空间无界，超出淘汰最旧的缓存条目
-  while (cache.size > 50) cache.delete(cache.keys().next().value);
-  logger.info('HongguoWebSuggest', `搜索联想完成 keyword="${kw}": ${items.length} 条`);
   return items;
 }
 
-module.exports = { searchSuggest };
+module.exports = { searchSuggest, parseSuggestionList };

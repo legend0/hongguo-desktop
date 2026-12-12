@@ -113,6 +113,8 @@ async function getWindow(kind) {
 
 /**
  * 启动预热：预建双窗口（app ready 后调用；幂等，已有窗口则跳过）。
+ * 搜索窗口额外导航官网搜索首页：提前建立 bdms 签名环境（页面内直调层依赖），
+ * 首次搜索即享 ~150ms 直调而无需懒建立（实测懒建立会让首搜错失竞速窗口）。
  * @returns {Promise<void>}
  */
 function prewarm() {
@@ -123,7 +125,12 @@ function prewarm() {
     for (const kind of SLOT_KINDS) {
       const slot = getSlot(kind);
       if (slot.win && !slot.win.isDestroyed()) continue;
-      getWindow(kind).catch((e) => logger.warn('HongguoWebSniff', `[${kind}] 预热失败: ${e.message}`));
+      getWindow(kind).then((win) => {
+        if (kind === 'search') {
+          // 建立签名环境（bdms SDK 加载 + 风控 Cookie）；失败不影响后续按需懒建立
+          win.webContents.loadURL(`${SITE_ORIGIN}/search/%E9%87%8D%E7%94%9F?page=1`).catch(() => {});
+        }
+      }).catch((e) => logger.warn('HongguoWebSniff', `[${kind}] 预热失败: ${e.message}`));
     }
   }).catch(() => {});
 }
@@ -370,6 +377,50 @@ function sniffSearch(keyword, page = 1, timeout) {
   );
 }
 
+/**
+ * 页面内 fetch 直调官网接口（任务 99：签名环境复用，接口优先最优形态）。
+ * 官网 bdms SDK 劫持 window.fetch 自动附加 msToken/a_bogus——窗口已加载官网任意页面
+ * 后，在页面上下文直接 fetch /api/* 即可拿到已签名响应（实测 ~150ms，整页导航的 1/20）。
+ * 环境未建立（窗口空白/非官网域）时先导航搜索页首页建立一次。
+ * @param {string} apiPath - 接口路径（含 query，如 /api/search/result?aid=8662&query=...&page=1）
+ * @param {{timeout?: number}} [options] - 超时毫秒（默认 10s，页面侧 race）
+ * @returns {Promise<{url: string, body: string}>} 响应（url 为最终签名 URL）
+ * @throws {Error} 页面 fetch 失败/超时/非 JSON 时抛出（调用方降级整页嗅探/App）
+ */
+function sniffApi(apiPath, { timeout = 10000 } = {}) {
+  return enqueue(async () => {
+    const win = await getWindow('search');
+    const { webContents } = win;
+    const url = webContents.getURL();
+    // 签名环境 = bdms SDK 已加载：官网任意页面均可（懒建立，一次导航长期复用）；
+    // 等待以轮询 window.bdms 为准（SDK 加载完成后即可直调，替代固定睡眠）
+    if (!/hongguoduanju\.com/.test(url)) {
+      await webContents.loadURL(`${SITE_ORIGIN}/search/%E9%87%8D%E7%94%9F?page=1`);
+    }
+    const hasBdms = await webContents.executeJavaScript(`Promise.race([
+      new Promise((resolve) => {
+        const check = () => { if (window.bdms) resolve(true); else setTimeout(check, 300); };
+        check();
+      }),
+      new Promise((resolve) => setTimeout(() => resolve(Boolean(window.bdms)), ${Math.max(0, timeout - 2000)})),
+    ])`, true);
+    if (!hasBdms) {
+      throw Object.assign(new Error('bdms 签名环境未就绪'), { code: 'SNIFF_API_FAIL' });
+    }
+    const started = Date.now();
+    const json = await webContents.executeJavaScript(`Promise.race([
+      fetch(${JSON.stringify(apiPath)}).then((r) => r.text().then((body) => JSON.stringify({ status: r.status, url: r.url, body }))),
+      new Promise((_r, rej) => setTimeout(() => rej(new Error('页面内 fetch 超时')), ${timeout})),
+    ])`, true).then((s) => JSON.parse(s));
+    const { status, url: finalUrl, body } = json;
+    if (status !== 200 || body == null) {
+      throw Object.assign(new Error(`页面内接口直调失败 HTTP ${status}（耗时 ${Date.now() - started}ms）`), { code: 'SNIFF_API_FAIL' });
+    }
+    logger.info('HongguoWebSniff', `[search] 页面内直调成功 path=${apiPath.split('?')[0]} bytes=${body.length} 耗时=${Date.now() - started}ms`);
+    return { url: finalUrl, body };
+  }, 'search');
+}
+
 // electron app ready 后自动预热双窗口（纯 node 场景 require('electron') 抛错，静默跳过）；
 // 延迟 2s：避免与主进程启动首屏加载争抢 IO（实测立即预热会导致首搜嗅探页面 XHR 不触发）
 try {
@@ -378,4 +429,4 @@ try {
   else app?.whenReady?.().then(() => setTimeout(() => prewarm(), 2000)).catch(() => {});
 } catch (_) { /* 非 electron 环境 */ }
 
-module.exports = { sniffAvailable, sniffPage, sniffCollect, sniffSearch, sniffListDom, prewarm, destroyWindow, SITE_ORIGIN };
+module.exports = { sniffAvailable, sniffPage, sniffCollect, sniffSearch, sniffListDom, sniffApi, prewarm, destroyWindow, SITE_ORIGIN };

@@ -147,7 +147,16 @@ class DramaService {
     // 先成功者胜出——最坏耗时从「嗅探 15s 超时 + App 1.4s」压到约 5s
     if (hgSniff.sniffAvailable()) {
       const runSniff = async () => {
-        const { body } = await hgSniff.sniffSearch(cleanKw, page);
+        // 页面内直调优先（任务 99：bdms SDK 劫持 fetch 自动签名，签名环境复用 ~150ms）；
+        // 环境未建立/接口变化时降级整页嗅探（页面导航 3-8s），两者同构
+        let body;
+        const apiPath = `/api/search/result?aid=8662&query=${encodeURIComponent(cleanKw)}&page=${page}`;
+        try {
+          ({ body } = await hgSniff.sniffApi(apiPath));
+        } catch (e) {
+          logger.warn('DramaService', `页面内直调失败，降级整页嗅探: ${e.message}`);
+          ({ body } = await hgSniff.sniffSearch(cleanKw, page));
+        }
         const parsed = hgSearch.parseSearchResponse(JSON.parse(body), { keyword: cleanKw });
         const res = { ...parsed, keyword: cleanKw, channel: 'web-sniff' };
         if (!res.results.length && page === 1) throw new Error('嗅探首页零召回');
@@ -402,13 +411,32 @@ class DramaService {
    * @returns {Promise<Array<{kind: string, name: string, keyword: string, coverUrl?: string, totalEpisodes?: number, heatText?: string, categories?: string[]}>>}
    */
   async searchSuggest(keyword) {
+    const kw = String(keyword ?? '').trim();
+    // 官网直连 → 页面内直调（任务 99：签名环境复用）→ App 搜索合成
+    let directErr = null;
     try {
-      const items = await hongguoWebSuggest.searchSuggest(keyword);
+      const items = await hongguoWebSuggest.searchSuggest(kw);
       if (Array.isArray(items) && items.length) return items;
+      directErr = new Error('官网联想空召回');
     } catch (e) {
-      logger.warn('DramaService', `官网搜索联想失败，降级 App 搜索: ${e.message}`);
+      directErr = e;
     }
-    const appRes = await hgAppSearch.searchApp(keyword, { page: 1 });
+    if (hgSniff.sniffAvailable()) {
+      try {
+        const { body } = await hgSniff.sniffApi(`/api/search/suggestion?query=${encodeURIComponent(kw)}`);
+        const items = hongguoWebSuggest.parseSuggestionList(JSON.parse(body), kw);
+        if (items.length) {
+          logger.info('DramaService', `页面内直调联想成功 keyword="${kw}": ${items.length} 条`);
+          return items;
+        }
+        directErr = new Error('页面内直调联想空召回');
+      } catch (e) {
+        directErr = e;
+        logger.warn('DramaService', `页面内直调联想失败 keyword="${kw}": ${e.message}`);
+      }
+    }
+    logger.warn('DramaService', `官网搜索联想失败，降级 App 搜索: ${directErr?.message ?? '未知错误'}`);
+    const appRes = await hgAppSearch.searchApp(kw, { page: 1 });
     return (appRes?.results || []).slice(0, 8).map((r) => ({
       kind: 'drama',
       name: r.series_title,
