@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '../api';
 import { toast } from './Toast';
 import { accountStore, pullCloudAll, refreshAccountStatus, useAccount } from '../stores';
@@ -94,6 +95,7 @@ export function LoginModal() {
       api.account.loginPoll(tokenRef.current)
         .then(async (r) => {
           if (r.status === 'confirmed') { await finishLogin(r.user?.name); return; }
+          if (failText) setFailText(''); // 轮询恢复，清除此前的错误提示
           if (r.status === 'scanned') { setPhase('scanned'); return; }
           if (r.status === 'expired' || r.status === 'canceled') {
             stopPolling();
@@ -103,8 +105,10 @@ export function LoginModal() {
           // pending：保持 waiting
         })
         .catch((e) => {
-          // 单次轮询失败不中断会话（网络抖动容错），连续失败交由过期机制兜底
+          // 单次轮询失败不中断会话（网络抖动容错），但把原因显示到界面，
+          // 避免用户扫码后因网络失败而"没反应"却看不到任何提示。
           console.warn('[account] 轮询失败', (e as Error)?.message);
+          setFailText(`状态查询失败：${(e as Error)?.message ?? '网络异常，请检查网络后重试'}`);
         })
         .finally(() => { busyRef.current = false; });
     }, POLL_INTERVAL_MS);
@@ -134,7 +138,10 @@ export function LoginModal() {
   const remainPct = expireTotal > 0 ? Math.max(0, Math.min(100, (remainSec / expireTotal) * 100)) : 0;
   const showQr = phase === 'waiting' || phase === 'scanned' || phase === 'expired';
 
-  return (
+  // 用 Portal 挂到 body：LoginModal 嵌在 .topbar 内，而 topbar 的 backdrop-filter
+  // 会让子元素的 position:fixed 改为相对 topbar(56px) 定位，导致遮罩被压进标题栏、
+  // 弹窗上半部分被裁出窗口。挂到 body 可绕开该层叠上下文，恢复整窗居中。
+  return createPortal(
     <div className="qr-overlay" onMouseDown={close}>
       <div className="qr-modal" role="dialog" aria-modal="true" aria-label="扫码登录" onMouseDown={(e) => e.stopPropagation()}>
         <button className="qr-close" title="关闭" aria-label="关闭" onClick={close}>
@@ -165,14 +172,16 @@ export function LoginModal() {
             <i className="qr-progress-fill" style={{ width: `${remainPct}%` }} />
           </div>
         ) : null}
-        <p className="qr-status">
+        <p className="qr-status" style={failText && phase === 'waiting' ? { color: '#ff6b6b', fontSize: '12px' } : undefined}>
           {phase === 'scanned' ? '已扫码，等待手机确认…'
             : phase === 'expired' ? '二维码已过期，请刷新后重新扫码'
-              : phase === 'failed' ? '登录未完成'
+              : phase === 'failed' ? (failText || '登录未完成')
                 : phase === 'loading' ? '请稍候'
-                  : `二维码 ${remainSec}s 后失效（第 ${round}/${MAX_AUTO_REFRESH} 轮）`}
+                  : failText ? failText
+                    : `二维码 ${remainSec}s 后失效（第 ${round}/${MAX_AUTO_REFRESH} 轮）`}
         </p>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

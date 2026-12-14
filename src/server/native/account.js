@@ -514,11 +514,22 @@ function createAccountService(options = {}) {
             if (!token || !qrcode) return fail('官网未返回有效二维码，请稍后重试');
             if (!qrcode.startsWith('data:') && !qrcode.startsWith('http')) qrcode = `data:image/png;base64,${qrcode}`;
             const rawExpire = Number(data.expire_time);
-            let expireAt;
-            if (Number.isFinite(rawExpire) && rawExpire > 1e12) expireAt = rawExpire;
-            else if (Number.isFinite(rawExpire) && rawExpire > 1e9) expireAt = rawExpire * 1000;
-            else expireAt = now() + Math.min(Math.max(rawExpire || 180, 30), 600) * 1000;
+            // expire_time 在不同版本/接口下语义不一：可能是绝对时间戳(秒/毫秒)，
+            // 也可能是相对秒数；实测官网返回的是"二维码生成时刻"，直接当过期点会
+            // 算出 0 或负数，导致二维码刚拿到就被判过期、扫码无反应。
+            // 这里统一转成"剩余秒数"，异常(<=30s 或 >600s)一律回退到 180s。
+            let remainingSec;
+            if (Number.isFinite(rawExpire) && rawExpire > 1e12) remainingSec = (rawExpire - now()) / 1000;
+            else if (Number.isFinite(rawExpire) && rawExpire > 1e9) remainingSec = rawExpire - Math.floor(now() / 1000);
+            else if (Number.isFinite(rawExpire) && rawExpire > 0) remainingSec = rawExpire;
+            else remainingSec = 0;
+            if (!Number.isFinite(remainingSec) || remainingSec < 30 || remainingSec > 600) {
+                logger.info('Account', `expire_time=${String(data.expire_time)} 解析剩余=${Math.round(remainingSec)}s 异常，回退为180s`);
+                remainingSec = 180;
+            }
+            const expireAt = now() + remainingSec * 1000;
             pendingLogin = { token, expireAt };
+            logger.info('Account', `二维码已获取 token=${token.slice(0, 8)}… 有效期=${Math.round((expireAt - now()) / 1000)}s (expire_time=${String(data.expire_time)})`);
             return { success: true, token, qrcode, expire_at: expireAt, notice: '' };
         } catch (error) {
             logger.warn('Account', `获取登录二维码失败: ${safeMessage(error)}`);
@@ -553,12 +564,16 @@ function createAccountService(options = {}) {
             const data = payload?.data || payload || {};
             // 官网返回文字状态：new / scanned / confirmed / expired / canceled（也兼容数字 1/2/3/5）。
             const status = str(data.status ?? payload?.status).toLowerCase();
+            logger.info('Account', `扫码轮询状态=${status || '(空)'} raw=${safeMessage(JSON.stringify({ status: data.status ?? payload?.status, scanned: data.scanned ?? payload?.scanned, hasRedirect: Boolean(str(data.redirect_url)) }))}`);
             if (status === '5' || status === 'expired') { pendingLogin = null; return { success: true, status: 'expired', notice: '二维码已过期，请刷新' }; }
             if (status === '4' || status === 'canceled') { pendingLogin = null; return { success: true, status: 'expired', notice: '扫码已取消，请刷新二维码' }; }
             if (status !== '3' && status !== 'confirmed') {
                 return { success: true, status: 'pending', scanned: status === '2' || status === 'scanned', notice: '' };
             }
-            await finishRedirect(str(data.redirect_url));
+            const redirectUrl = str(data.redirect_url);
+            logger.info('Account', `扫码已确认，开始跟随跳转 host=${(() => { try { return new URL(redirectUrl).host; } catch { return '(无效地址)'; } })()}`);
+            await finishRedirect(redirectUrl);
+            logger.info('Account', `跳转完成，hasSession=${jar.hasSession()} cookieNames=${jar.snapshot() ? Object.keys(jar.snapshot()).join(',') : '(空)'}`);
             if (!jar.hasSession()) return fail('扫码已确认，但未获得登录凭据，请重试');
             let user = { user_id: '', name: '' };
             try {
