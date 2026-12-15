@@ -3,7 +3,9 @@
 function textOf(value) {
   if (Array.isArray(value)) return value.map(textOf).join(' ');
   if (value && typeof value === 'object') {
-    return ['name', 'nickname', 'tag_name', 'title', 'text', 'sub_title']
+    // actor/alias_name/abstract/author/category（任务 105 移植 zfdang #133）：
+    // 演员名高亮（search_high_light.actor）与别名（alias_name）参与匹配
+    return ['name', 'nickname', 'tag_name', 'title', 'text', 'sub_title', 'actor', 'alias_name', 'abstract', 'author', 'category']
       .map(key => textOf(value[key])).join(' ');
   }
   return typeof value === 'string' ? value.replace(/<[^>]*>/g, '')

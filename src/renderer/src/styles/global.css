@@ -3713,6 +3713,8 @@ input[type='range'].hg-range:active::-webkit-slider-thumb {
   display: flex; flex-direction: column; gap: 12px; align-items: center;
 }
 .qr-status { margin: 14px 0 0; font-size: 11px; color: var(--text-tertiary); }
+/* 轮询失败原因（任务 103）：单次失败不中断会话，底部红字提示 */
+.qr-poll-error { margin: 6px 0 0; font-size: 11px; color: #e05a3a; word-break: break-all; }
 
 /* 倒计时进度条（二维码有效期） */
 .qr-progress {

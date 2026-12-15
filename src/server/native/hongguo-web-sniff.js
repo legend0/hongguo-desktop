@@ -143,6 +143,41 @@ function enqueue(task, kind) {
   });
 }
 
+// ── search 通道熔断（任务 104）──
+// 官网风控会拉黑嗅探窗口身份（同持久 Cookie+指纹高频请求后，搜索 XHR 一律 403），
+// 被拉黑后每次嗅探只能空耗超时。连续失败达阈值即熔断冷却：冷却期内嗅探入口直接
+// 失败（调用方 dramaService 立即降级 App 通道），并销毁窗口（下次用时重建重试）。
+const SNIFF_BREAKER_THRESHOLD = 2;
+const SNIFF_BREAKER_COOLDOWN_MS = 5 * 60 * 1000;
+const searchBreaker = { failures: 0, until: 0 };
+
+/**
+ * search 槽位嗅探入口统一走熔断：成功清零失败计数；失败累计，达阈值进入冷却并销毁窗口。
+ * @param {() => Promise<any>} run - 实际嗅探任务（含 enqueue）
+ * @returns {Promise<any>}
+ */
+function runWithBreaker(run) {
+  if (Date.now() < searchBreaker.until) {
+    return Promise.reject(Object.assign(
+      new Error(`嗅探通道熔断冷却中（至 ${new Date(searchBreaker.until).toLocaleTimeString()}）`),
+      { code: 'SNIFF_BREAKER' },
+    ));
+  }
+  return run().then(
+    (value) => { searchBreaker.failures = 0; return value; },
+    (e) => {
+      searchBreaker.failures += 1;
+      if (searchBreaker.failures >= SNIFF_BREAKER_THRESHOLD) {
+        searchBreaker.until = Date.now() + SNIFF_BREAKER_COOLDOWN_MS;
+        searchBreaker.failures = 0;
+        destroyWindow('search');
+        logger.warn('HongguoWebSniff', `[search] 连续 ${SNIFF_BREAKER_THRESHOLD} 次嗅探失败，熔断冷却 ${Math.round(SNIFF_BREAKER_COOLDOWN_MS / 1000)}s（窗口已销毁，冷却结束自动重建）`);
+      }
+      throw e;
+    },
+  );
+}
+
 async function drain(kind) {
   const slot = getSlot(kind);
   if (slot.busy || !slot.queue.length) return;
@@ -161,7 +196,7 @@ async function drain(kind) {
 }
 
 /**
- * 捕获等待器：注册 CDP 监听并返回 { promise, start, stop }。
+ * 捕获等待器：注册 CDP 监听并返回 { promise, start, stop, seen }。
  * 页面加载前必须先挂载，避免漏掉首屏 XHR。
  * @param {Electron.BrowserWindow} win - 嗅探窗口
  * @param {{urlMatch: (url: string) => boolean, bodyMatch?: (body: string) => boolean, timeout: number, collectAll?: boolean}} options
@@ -172,6 +207,8 @@ function createCapture(win, { urlMatch, bodyMatch, timeout, collectAll = false }
   let settled = false;
   let pending = new Map(); // requestId -> url
   const collected = []; // {url, body}
+  /** 已见匹配响应诊断（任务 104）：{url, status}——超时时区分"XHR 被风控拒绝"vs"页面未发请求" */
+  const seen = [];
   let timer = null;
   const onMessage = async (_event, method, params) => {
     if (settled) return;
@@ -180,6 +217,20 @@ function createCapture(win, { urlMatch, bodyMatch, timeout, collectAll = false }
         const type = params.type;
         const url = String(params.response?.url || '');
         if ((type === 'XHR' || type === 'Fetch') && urlMatch(url)) {
+          const status = Number(params.response?.status) || 0;
+          seen.push({ url, status });
+          // 任务 104：4xx = 官网风控拒绝嗅探窗口身份（与直连 444 同类）——立即失败，
+          // 不空等超时（5xx 属官网接口间歇故障，交由既有重试/超时逻辑处理）
+          if (status >= 400 && status < 500) {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(Object.assign(
+              new Error(`官网接口拒绝嗅探请求（HTTP ${status}），窗口身份疑似被风控拉黑`),
+              { code: 'SNIFF_HTTP_BLOCKED', httpStatus: status },
+            ));
+            return;
+          }
           pending.set(params.requestId, url);
         }
       } else if (method === 'Network.loadingFinished' && pending.has(params.requestId)) {
@@ -230,6 +281,7 @@ function createCapture(win, { urlMatch, bodyMatch, timeout, collectAll = false }
   });
   return {
     promise,
+    seen,
     async start() {
       if (!dbg.isAttached()) await dbg.attach();
       try { await dbg.sendCommand('Network.enable', { maxResourceBufferSize: 20 * 1024 * 1024 }); } catch (_) { /* 重复 enable 幂等失败可忽略 */ }
@@ -256,7 +308,12 @@ async function sniffOnce(kind, pageUrl, urlMatch, bodyMatch, timeout) {
     if (e?.code === 'SNIFF_TIMEOUT') {
       // 不销毁窗口：卡住的只是当次捕获监听（stop 已清理），窗口可继续复用——
       // 实测销毁重建会在新窗口 about:blank 上报 ERR_FAILED；下次导航自带中断恢复
-      e.message = `页面嗅探超时（页面加载${pageLoaded ? '已完成' : '未完成'}，耗时 ${Date.now() - started}ms）`;
+      // 任务 104：附已捕获响应摘要，区分"XHR 被风控拒绝（有响应但 body 不匹配）"vs"页面未发请求"
+      const last = capture.seen[capture.seen.length - 1];
+      const hint = capture.seen.length
+        ? `已捕获 ${capture.seen.length} 条匹配 XHR（末次 HTTP ${last.status}）但均不含目标数据`
+        : '未捕获到任何目标 XHR（页面未发请求）';
+      e.message = `页面嗅探超时（页面加载${pageLoaded ? '已完成' : '未完成'}，耗时 ${Date.now() - started}ms；${hint}）`;
     }
     logger.warn('HongguoWebSniff', `[${kind}] 嗅探失败 url=${pageUrl.slice(0, 80)}: ${e.message}`);
     throw e;
@@ -274,7 +331,7 @@ async function sniffOnce(kind, pageUrl, urlMatch, bodyMatch, timeout) {
  * @returns {Promise<{url: string, body: string}>} 首个匹配响应
  */
 function sniffPage(pageUrl, urlMatch, bodyMatch, timeout = PAGE_TIMEOUT_MS) {
-  return enqueue(() => sniffOnce('search', pageUrl, urlMatch, bodyMatch, timeout), 'search');
+  return runWithBreaker(() => enqueue(() => sniffOnce('search', pageUrl, urlMatch, bodyMatch, timeout), 'search'));
 }
 
 /**
@@ -285,7 +342,7 @@ function sniffPage(pageUrl, urlMatch, bodyMatch, timeout = PAGE_TIMEOUT_MS) {
  * @returns {Promise<{collected: Array<{url: string, body: string}>}>} 捕获集（至少 1 条，否则超时抛错）
  */
 function sniffCollect(pageUrl, urlMatch, { collectMs = 9000, bodyMatch } = {}) {
-  return enqueue(() => sniffCollectOnce(pageUrl, urlMatch, bodyMatch, collectMs), 'search');
+  return runWithBreaker(() => enqueue(() => sniffCollectOnce(pageUrl, urlMatch, bodyMatch, collectMs), 'search'));
 }
 
 async function sniffCollectOnce(pageUrl, urlMatch, bodyMatch, collectMs) {
@@ -388,7 +445,7 @@ function sniffSearch(keyword, page = 1, timeout) {
  * @throws {Error} 页面 fetch 失败/超时/非 JSON 时抛出（调用方降级整页嗅探/App）
  */
 function sniffApi(apiPath, { timeout = 10000 } = {}) {
-  return enqueue(async () => {
+  return runWithBreaker(() => enqueue(async () => {
     const win = await getWindow('search');
     const { webContents } = win;
     const url = webContents.getURL();
@@ -418,7 +475,38 @@ function sniffApi(apiPath, { timeout = 10000 } = {}) {
     }
     logger.info('HongguoWebSniff', `[search] 页面内直调成功 path=${apiPath.split('?')[0]} bytes=${body.length} 耗时=${Date.now() - started}ms`);
     return { url: finalUrl, body };
-  }, 'search');
+  }, 'search'));
+}
+
+/**
+ * 嗅探官网详情页 SSR router 数据（list 槽位，任务 102）。
+ * 详情页与搜索/分类页不同：分集 vid_list 与剧名/封面等元数据由服务端渲染直出
+ * （window._ROUTER_DATA 内嵌 JSON），无独立 XHR——官网直连被 TLS 指纹拦截（444）时，
+ * 嗅探窗口（真实 Chromium TLS）导航详情页后页面上下文直读即可一次拿全 vid + 元数据，
+ * 免去目录接口（只有 vid，元数据还需再走一次官网直连）的二次缺口。
+ * @param {string|number} seriesId - 剧集编号
+ * @param {{timeout?: number}} [options] - 预留（当前导航本身受 electron 默认超时约束）
+ * @returns {Promise<object>} window._ROUTER_DATA 原始结构（loaderData.detail_page 等）
+ * @throws {Error} 导航失败/页面无 router 数据时抛出（调用方回退目录接口）
+ */
+function sniffDetailRouter(seriesId) {
+  const sid = String(seriesId ?? '').trim();
+  if (!/^\d{1,30}$/.test(sid)) throw new Error('剧集编号无效');
+  return enqueue(async () => {
+    const win = await getWindow('list');
+    const { webContents } = win;
+    const pageUrl = `${SITE_ORIGIN}/detail?series_id=${encodeURIComponent(sid)}`;
+    const started = Date.now();
+    await webContents.loadURL(pageUrl);
+    const json = await webContents.executeJavaScript(
+      `(window._ROUTER_DATA ? JSON.stringify(window._ROUTER_DATA) : '')`, true,
+    );
+    if (!json) {
+      throw Object.assign(new Error('详情页未内嵌 router 数据'), { code: 'SNIFF_DETAIL_FAIL' });
+    }
+    logger.info('HongguoWebSniff', `[list] 详情页嗅探成功 sid=${sid} bytes=${json.length} 耗时=${Date.now() - started}ms`);
+    return JSON.parse(json);
+  }, 'list');
 }
 
 // electron app ready 后自动预热双窗口（纯 node 场景 require('electron') 抛错，静默跳过）；
@@ -429,4 +517,4 @@ try {
   else app?.whenReady?.().then(() => setTimeout(() => prewarm(), 2000)).catch(() => {});
 } catch (_) { /* 非 electron 环境 */ }
 
-module.exports = { sniffAvailable, sniffPage, sniffCollect, sniffSearch, sniffListDom, sniffApi, prewarm, destroyWindow, SITE_ORIGIN };
+module.exports = { sniffAvailable, sniffPage, sniffCollect, sniffSearch, sniffListDom, sniffApi, sniffDetailRouter, prewarm, destroyWindow, SITE_ORIGIN };

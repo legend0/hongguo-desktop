@@ -210,16 +210,20 @@ function signedSearchRequest({ keyword, page = 1, cursor = null, identity } = {}
         || typeof identity?.cdid !== 'string' || !/^[a-f0-9-]{36}$/i.test(identity.cdid)) {
         throw Object.assign(new Error('App 搜索设备身份无效'), { code: 'APP_INPUT' });
     }
-    // Search uses the hongguoTV 7.2.2.32 profile and only hash branch 0.
+    // Search uses the 7.3.9.32 drama tab (tab_type=29) and only hash branch 0
+    // （任务 105 移植 zfdang #133：上游已从 7.2.2.32/tab11 切换到 7.3.9.32/tab29 短剧专用
+    // tab 并新增 search_source/tab_name/bookstore_tab 参数；tab11 保留为解析层兜底，
+    // 请求侧只发 tab29——上游对旧 tab11 载体存在收紧风险）
     const profile = identity?.profile || DEFAULT_PROFILE;
     const { profile: _omitProfile, ...ids } = identity || {};
     // device 仅含标量字段进 query（任务 87）：profile 对象若混入，
     // pythonUrlEncode 会序列化成 "profile=[object Object]" 污染搜索签名 query
-    const device = { ...DEVICE, version_code: '72232', version_name: '7.2.2.32', manifest_version_code: '72232',
-        update_version_code: '72232', pv_player: '72232', ...deviceQuery(profile), iid: ids.iid, device_id: ids.device_id, cdid: ids.cdid };
+    const device = { ...DEVICE, version_code: '73932', version_name: '7.3.9.32', manifest_version_code: '73932',
+        update_version_code: '73932', pv_player: '73932', ...deviceQuery(profile), iid: ids.iid, device_id: ids.device_id, cdid: ids.cdid };
     const khronos = Math.floor(Date.now() / 1000), ticketBase = Date.now();
     const authHeaders = loginState.authHeaders();
-    const base = { ...device, query: String(keyword || '').slice(0, 80), count: '20', tab_type: '11',
+    const base = { ...device, query: String(keyword || '').slice(0, 80), count: '20', tab_type: '29',
+        search_source: '1', tab_name: 'feed', bookstore_tab: '16',
         bookshelf_search_plan: '4', use_correct: 'true', user_is_login: Object.keys(authHeaders).length ? '1' : '0' };
     if (cursor?.search_id) base.search_id = cursor.search_id;
     if (cursor?.passback) base.passback = cursor.passback;
@@ -235,7 +239,7 @@ function signedSearchRequest({ keyword, page = 1, cursor = null, identity } = {}
     }
     const random = Math.floor(Math.random() * 65536);
     const headers = {
-        'User-Agent': buildUa(profile, '72232'), Accept: 'application/json; charset=utf-8,application/x-protobuf',
+        'User-Agent': buildUa(profile, '73932'), Accept: 'application/json; charset=utf-8,application/x-protobuf',
         ...authHeaders,
         'x-ss-req-ticket': String(requestTicket), 'x-tt-request-tag': 't=0;n=0', 'sdk-version': '2',
         'passport-sdk-version': '50561', 'x-xs-from-web': '0', 'x-khronos': String(khronos),

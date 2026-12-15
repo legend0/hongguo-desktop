@@ -513,13 +513,19 @@ function createAccountService(options = {}) {
             let qrcode = str(data.qrcode || data.qrcode_url);
             if (!token || !qrcode) return fail('官网未返回有效二维码，请稍后重试');
             if (!qrcode.startsWith('data:') && !qrcode.startsWith('http')) qrcode = `data:image/png;base64,${qrcode}`;
+            // 任务 103：官网 expire_time 形态不稳定（毫秒/秒时间戳/剩余秒数混用），
+            // 旧分支对剩余秒数形态按 clamp(30~600) 处理，实测出现过换算后剩余 -1s 的
+            // 异常值 → pollLogin 首次判定即过期，扫码无反应。统一折算为"剩余秒数"：
+            // 时间戳形态取与当前时间的差值，秒数形态直接用；异常值（≤30s 或 >600s）回退 180s
             const rawExpire = Number(data.expire_time);
-            let expireAt;
-            if (Number.isFinite(rawExpire) && rawExpire > 1e12) expireAt = rawExpire;
-            else if (Number.isFinite(rawExpire) && rawExpire > 1e9) expireAt = rawExpire * 1000;
-            else expireAt = now() + Math.min(Math.max(rawExpire || 180, 30), 600) * 1000;
+            let expiresSec;
+            if (Number.isFinite(rawExpire) && rawExpire > 1e12) expiresSec = Math.round((rawExpire - now()) / 1000);
+            else if (Number.isFinite(rawExpire) && rawExpire > 1e9) expiresSec = Math.round((rawExpire * 1000 - now()) / 1000);
+            else expiresSec = Math.round(rawExpire || 0);
+            if (!Number.isFinite(expiresSec) || expiresSec <= 30 || expiresSec > 600) expiresSec = 180;
+            const expireAt = now() + expiresSec * 1000;
             pendingLogin = { token, expireAt };
-            return { success: true, token, qrcode, expire_at: expireAt, notice: '' };
+            return { success: true, token, qrcode, expire_at: expireAt, expires_sec: expiresSec, notice: '' };
         } catch (error) {
             logger.warn('Account', `获取登录二维码失败: ${safeMessage(error)}`);
             return fail('获取登录二维码失败，请检查网络后重试');

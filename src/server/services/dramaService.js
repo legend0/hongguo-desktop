@@ -11,36 +11,6 @@ const hongguoWebSuggest = require('../native/hongguo-web-suggest');
 const appSource = require('../native/app-source');
 const logger = require('./logger');
 
-/**
- * 竞速辅助（任务 97 体验优化）：返回首个 fulfilled 的 promise 值；
- * 全部 rejected 时以最后一个错误 reject。每个 promise 均挂载双臂处理器，
- * 败者后续的 settle 不会产生 unhandled rejection。
- * @param {Array<Promise<{tag: string, value: any}>>} promises - 带通道标签的竞速 promise
- * @returns {Promise<{tag: string, value: any}>}
- */
-function firstFulfilled(promises) {
-  return new Promise((resolve, reject) => {
-    let pending = promises.length;
-    let lastErr = null;
-    let settled = false;
-    for (const p of promises) {
-      Promise.resolve(p).then(
-        (v) => { if (!settled) { settled = true; resolve(v); } },
-        (e) => {
-          // App 通道错误带分类信息（APP_CURSOR 等），优先保留供降级分类
-          if (e?.fromApp || !lastErr) lastErr = e;
-          if (!settled && --pending === 0) { settled = true; reject(lastErr); }
-        },
-      );
-    }
-  });
-}
-
-/** 竞速 App 侧延迟启动：官网召回质量优先（用户决策），嗅探典型 3.4-5s 完成、
- * App 1.5s 完成——3s 火箭实测导致 App 恒胜（官网语义召回全被丢弃），6s 让嗅探稳赢；
- * 嗅探失效时 App 于 6s+1.5s≈7.5s 接管（原串行最坏 16.5s） */
-const HEDGE_STAGGER_MS = 6000;
-
 class DramaService {
   constructor() {
     this.searchSessions = new Map();
@@ -114,10 +84,19 @@ class DramaService {
     if (!cleanKw) return { results: [], total: 0, page, hasMore: false };
     const t0 = Date.now();
     logger.info('DramaService', `开始搜索短剧 keyword="${cleanKw}", page=${page}`);
-    // 官网搜索先重试再降级（任务 92/95）：官网接口间歇 503，而 App 端搜索仅标题强相关
-    // （"完结"实测仅 6~13 条 vs 官网 97 条全集），会导致详情页同季聚合残缺，优先保官网通道。
-    // 单轮 searchHongguo 内部已含 3 次尝试，此处再串 3 轮（共 9 次），503 大概率可恢复。
-    // 直连被 444 拦截进入冷却期后跳过直连直接嗅探（同季等高频调用免受固定无效直连损耗）
+    // 任务 107（用户决策）：App 主通道直出——tab29 协议升级（任务 105）后 App 召回大幅
+    // 增强（"持械入宋" 19 条/页 vs 旧 tab11 6 条）且是唯一不受官网风控影响的稳定通道
+    // （~1.5s）；官网（直连→嗅探）降为 App 失败/零召回时的语义召回补搜。原「嗅探先行
+    // 6s 竞速」在官网风控拉黑时段（任务 104）每次空耗 15s+ 才由 App 接管，已删除
+    const appRes = await this.runAppSearch(cleanKw, page, t0);
+    if (Array.isArray(appRes?.results) && appRes.results.length > 0 && !appRes.error) {
+      logger.info('DramaService', `App端搜索成功 keyword="${cleanKw}": 返回 ${appRes.results.length} 部短剧, 耗时 ${Date.now() - t0}ms`);
+      return appRes;
+    }
+    const appReason = appRes?.error || 'App 零召回';
+    logger.warn('DramaService', `App端搜索未命中（${appReason}），降级官网语义召回 keyword="${cleanKw}"`);
+    // 官网直连重试（任务 92/95）：官网接口间歇 503，单轮 searchHongguo 内部已含 3 次尝试，
+    // 此处再串 3 轮（共 9 次）；直连被 444 拦截进入冷却期后跳过直连直接嗅探
     let webErr = null;
     if (Date.now() < this.webDirectDeadUntil) {
       webErr = new Error('官网直连 444 冷却中');
@@ -128,13 +107,13 @@ class DramaService {
         try {
           const res = await hgSearch.searchHongguo(cleanKw, { page });
           if (res && Array.isArray(res.results) && res.success !== false) {
-            logger.info('DramaService', `Web端搜索成功 keyword="${cleanKw}": 返回 ${res.results.length} 部短剧, 耗时 ${Date.now() - t0}ms${attempt > 0 ? `（第 ${attempt + 1} 次尝试）` : ''}`);
+            logger.info('DramaService', `Web端补搜成功 keyword="${cleanKw}": 返回 ${res.results.length} 部短剧, 耗时 ${Date.now() - t0}ms${attempt > 0 ? `（第 ${attempt + 1} 次尝试）` : ''}`);
             return res;
           }
           webErr = new Error('搜索响应结构异常');
         } catch (e) {
           webErr = e;
-          logger.warn('DramaService', `Web端搜索失败（第 ${attempt + 1} 次）keyword="${cleanKw}": ${e.message}`);
+          logger.warn('DramaService', `Web端补搜失败（第 ${attempt + 1} 次）keyword="${cleanKw}": ${e.message}`);
           // 4xx/444 属接口级拦截（2026-12 官网搜索 444 反爬），重试无意义：进入冷却并立即降级
           if (e?.fallback) {
             this.webDirectDeadUntil = Date.now() + 10 * 60 * 1000;
@@ -143,12 +122,10 @@ class DramaService {
         }
       }
     }
-    // 页面嗅探 ∥ App 端竞速（任务 97 体验优化）：嗅探先行，3s 未出结果 App 并行入局，
-    // 先成功者胜出——最坏耗时从「嗅探 15s 超时 + App 1.4s」压到约 5s
+    // 页面内直调优先（任务 99：bdms SDK 签名环境复用）→ 失败降级整页嗅探；嗅探入口自带
+    // 熔断（任务 104：连续失败冷却，冷却内直接失败避免空耗）
     if (hgSniff.sniffAvailable()) {
       const runSniff = async () => {
-        // 页面内直调优先（任务 99：bdms SDK 劫持 fetch 自动签名，签名环境复用 ~150ms）；
-        // 环境未建立/接口变化时降级整页嗅探（页面导航 3-8s），两者同构
         let body;
         const apiPath = `/api/search/result?aid=8662&query=${encodeURIComponent(cleanKw)}&page=${page}`;
         try {
@@ -162,24 +139,17 @@ class DramaService {
         if (!res.results.length && page === 1) throw new Error('嗅探首页零召回');
         return res;
       };
-      const runApp = async () => {
-        await new Promise((r) => setTimeout(r, HEDGE_STAGGER_MS));
-        return this.runAppSearch(cleanKw, page, t0);
-      };
       try {
-        const winner = await firstFulfilled([
-          runSniff().then((value) => ({ tag: 'sniff', value })),
-          runApp().then((value) => ({ tag: 'app', value })),
-        ]);
-        logger.info('DramaService', `竞速胜出=${winner.tag === 'sniff' ? '嗅探' : 'App'} keyword="${cleanKw}": 返回 ${winner.value.results.length} 部短剧, 耗时 ${Date.now() - t0}ms`);
-        return winner.value;
+        const res = await runSniff();
+        logger.info('DramaService', `官网嗅探补搜成功 keyword="${cleanKw}": 返回 ${res.results.length} 部短剧, 耗时 ${Date.now() - t0}ms`);
+        return res;
       } catch (e) {
-        logger.warn('DramaService', `嗅探+App 竞速均失败 keyword="${cleanKw}": ${e.message}`);
-        return { results: [], total: 0, page: 1, hasMore: false, error: e.message };
+        logger.warn('DramaService', `官网语义召回补搜失败 keyword="${cleanKw}": ${e.message}`);
+        return { results: [], total: 0, page: 1, hasMore: false, error: `${appReason}；${e.message}` };
       }
     }
-    logger.warn('DramaService', `Web端搜索重试后仍失败，回退至App端搜索: ${webErr?.message ?? '未知错误'}`);
-    return this.runAppSearch(cleanKw, page, t0);
+    logger.warn('DramaService', `官网语义召回补搜仍失败 keyword="${cleanKw}": ${webErr?.message ?? '未知错误'}`);
+    return { results: [], total: 0, page: 1, hasMore: false, error: `${appReason}；${webErr?.message ?? '官网不可用'}` };
   }
 
   /**

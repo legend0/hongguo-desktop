@@ -162,8 +162,8 @@ declare module '@hongguo/server' {
     };
     /** 账号服务（官网扫码登录 + 账号域云同步，native/account.js）：snake_case 原始结构 */
     account: {
-      /** 发起扫码登录：申请二维码（get_qrcode） */
-      startLogin(): Promise<{ success: boolean; token?: string; qrcode?: string; expire_at?: number; notice: string }>;
+      /** 发起扫码登录：申请二维码（get_qrcode）；expires_sec = 统一折算的剩余秒数（异常回退 180s，任务 103） */
+      startLogin(): Promise<{ success: boolean; token?: string; qrcode?: string; expire_at?: number; expires_sec?: number; notice: string }>;
       /** 轮询扫码状态（check_qrconnect → redirect 落 Cookie；status: pending/confirmed/expired，scanned 表已扫） */
       pollLogin(token: string): Promise<{ success: boolean; status: string; scanned?: boolean; user?: Record<string, unknown>; notice: string }>;
       /** 退出登录：清除账号凭据（login-state 仅当与账号 Cookie 一致时才清除） */

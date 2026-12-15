@@ -585,10 +585,14 @@ export function registerIpc(): void {
   ipcMain.handle('net:account-login-start', userFacing(async () => {
     const s = await hg.account.startLogin();
     if (!s?.success || !s.token || !s.qrcode) throw new Error(s?.notice || '二维码获取失败，请稍后重试');
+    // expires_sec：account.js 已统一折算的剩余秒数（异常值已回退 180s，任务 103）；
+    // 兼容旧字段 expire_at（毫秒时间戳）按当前时间换算
+    const expiresSec = Number(s.expires_sec);
     return {
       token: s.token,
       qrcode: s.qrcode,
-      expiresInSec: s.expire_at ? Math.max(20, Math.round((Number(s.expire_at) - Date.now()) / 1000)) : 60,
+      expiresInSec: Number.isFinite(expiresSec) && expiresSec > 0 ? Math.round(expiresSec)
+        : s.expire_at ? Math.max(20, Math.round((Number(s.expire_at) - Date.now()) / 1000)) : 60,
     };
   }));
   ipcMain.handle('net:account-login-poll', userFacing(async (_e, token: string) => {

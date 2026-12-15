@@ -248,6 +248,9 @@ const memberIndex = new Map<string, string>();
 export async function fetchRelatedSeasons(current: DramaCard): Promise<DramaCard[]> {
   const currentInfo = parseSeasonInfo(current.title);
   if (!currentInfo.baseTitle) return [current];
+  // 任务 102：官网直连被拦且嗅探未命中时，目录回退路径元数据缺失，标题兜底为
+  // 「未命名短剧」——用它作聚合锚点必然搜回无关剧（实测召回 5 部垃圾），直接跳过
+  if (current.title === '未命名短剧') return [current];
 
   // 成员索引优先：从分季卡片跳转过来的剧按 id 反查所属系列缓存，直接复用列表
   const memberKey = memberIndex.get(current.id);

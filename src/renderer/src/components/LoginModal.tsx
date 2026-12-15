@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '../api';
 import { toast } from './Toast';
 import { accountStore, pullCloudAll, refreshAccountStatus, useAccount } from '../stores';
@@ -23,6 +24,7 @@ export function LoginModal() {
   const [expireTotal, setExpireTotal] = useState(60);
   const [round, setRound] = useState(0);
   const [failText, setFailText] = useState('');
+  const [pollErr, setPollErr] = useState('');
   const [now, setNow] = useState(Date.now());
   const tokenRef = useRef('');
   const roundRef = useRef(0);
@@ -64,6 +66,7 @@ export function LoginModal() {
       setExpireAt(Date.now() + Math.max(20, Math.min(600, s.expiresInSec)) * 1000);
       setRound(roundNo);
       setPhase('waiting');
+      setPollErr('');
       busyRef.current = false;
     } catch (e) {
       setPhase('failed');
@@ -94,17 +97,21 @@ export function LoginModal() {
       api.account.loginPoll(tokenRef.current)
         .then(async (r) => {
           if (r.status === 'confirmed') { await finishLogin(r.user?.name); return; }
-          if (r.status === 'scanned') { setPhase('scanned'); return; }
+          if (r.status === 'scanned') { setPhase('scanned'); setPollErr(''); return; }
           if (r.status === 'expired' || r.status === 'canceled') {
             stopPolling();
             setPhase('expired');
             return;
           }
-          // pending：保持 waiting
+          // pending：保持 waiting（轮询恢复即清除失败提示）
+          setPollErr('');
         })
         .catch((e) => {
-          // 单次轮询失败不中断会话（网络抖动容错），连续失败交由过期机制兜底
-          console.warn('[account] 轮询失败', (e as Error)?.message);
+          // 单次轮询失败不中断会话（网络抖动容错），连续失败交由过期机制兜底；
+          // 原因在弹窗底部展示（任务 103，原来只 console.warn）
+          const msg = String((e as Error)?.message ?? e);
+          console.warn('[account] 轮询失败', msg);
+          setPollErr(msg);
         })
         .finally(() => { busyRef.current = false; });
     }, POLL_INTERVAL_MS);
@@ -134,7 +141,10 @@ export function LoginModal() {
   const remainPct = expireTotal > 0 ? Math.max(0, Math.min(100, (remainSec / expireTotal) * 100)) : 0;
   const showQr = phase === 'waiting' || phase === 'scanned' || phase === 'expired';
 
-  return (
+  // createPortal 挂到 body（任务 103）：.topbar 的 backdrop-filter 会创建层叠上下文，
+  // 其内子元素的 position:fixed 改为相对 topbar（56px）定位，.qr-overlay 被压进
+  // 标题栏导致弹窗裁切；挂 body 绕开该层叠上下文
+  return createPortal(
     <div className="qr-overlay" onMouseDown={close}>
       <div className="qr-modal" role="dialog" aria-modal="true" aria-label="扫码登录" onMouseDown={(e) => e.stopPropagation()}>
         <button className="qr-close" title="关闭" aria-label="关闭" onClick={close}>
@@ -172,7 +182,9 @@ export function LoginModal() {
                 : phase === 'loading' ? '请稍候'
                   : `二维码 ${remainSec}s 后失效（第 ${round}/${MAX_AUTO_REFRESH} 轮）`}
         </p>
+        {pollErr && showQr ? <p className="qr-poll-error">{pollErr}</p> : null}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

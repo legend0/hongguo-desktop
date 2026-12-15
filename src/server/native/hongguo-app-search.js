@@ -2,7 +2,10 @@
 const { signedSearchRequest, parseSearchInteger, requestJson } = require('./app-source');
 const { getPlaybackDevice } = require('./playback-device');
 
-const SEARCH_TAB = 11;
+// 任务 105 移植 zfdang #133：搜索 tab 29（短剧专用，7.3.9.32 载体）为主，
+// tab 11（旧载体）兜底——上游响应可能只含其一
+const SEARCH_TAB = 29;
+const FALLBACK_SEARCH_TAB = 11;
 const DEFAULT_TIMEOUT_MS = 8000;
 
 function appError(message, code) {
@@ -67,6 +70,41 @@ function rightTextCount(value) {
   return match ? Number(match[1]) : 0;
 }
 
+/** 不可播合集（移植 zfdang #133）：content_type=1003 合集聚合页或 album_info 无 vid——
+ *  其 series_id 非 drama 详情 id，点击必 404 */
+function isUnplayableAlbum(video) {
+  return Number(video?.content_type) === 1003 || (Boolean(video?.album_info) && !String(video?.vid || '').trim());
+}
+
+function findPlayableVideo(cell) {
+  return (Array.isArray(cell?.video_data) ? cell.video_data : [])
+    .find(item => /^\d{1,30}$/.test(String(item?.series_id || '')));
+}
+
+/** cell 候选提取（移植 zfdang #133）：顶层 video_data 正剧 cell + 嵌套系列剧子 cell
+ *  （lynx_data.cell_data JSON 字符串，同系列第二季/第三季在嵌套结构里） */
+function extractCellCandidates(cell) {
+  const candidates = [];
+  const topVideo = findPlayableVideo(cell);
+  if (topVideo) candidates.push({ cell, video: topVideo });
+  let nestedData = cell?.lynx_data;
+  if (typeof nestedData === 'string') {
+    try {
+      nestedData = JSON.parse(nestedData);
+    } catch (_) {
+      nestedData = null;
+    }
+  }
+  const subCells = Array.isArray(nestedData?.cell_data)
+    ? nestedData.cell_data
+    : (Array.isArray(cell?.cell_data) ? cell.cell_data : []);
+  for (const subCell of subCells) {
+    const subVideo = findPlayableVideo(subCell);
+    if (subVideo) candidates.push({ cell: subCell, video: subVideo });
+  }
+  return candidates;
+}
+
 function parseSearchPayload(payload, { page = 1, keyword = '' } = {}) {
   page = parseSearchInteger(page);
   if (page === null || page < 1 || page > 50) throw appError('App 搜索页码需为 1 至 50 的整数', 'APP_INPUT');
@@ -74,20 +112,24 @@ function parseSearchPayload(payload, { page = 1, keyword = '' } = {}) {
   if (Number(payload.code ?? 0) !== 0) throw appError('App 搜索返回业务错误', 'APP_BUSINESS');
   const tabs = Array.isArray(payload.search_tabs) ? payload.search_tabs : payload.data?.search_tabs;
   if (!Array.isArray(tabs)) throw appError('App 搜索数据结构异常', 'APP_SCHEMA');
-  const tab = tabs.find(item => Number(item?.tab_type) === SEARCH_TAB);
+  const tab = tabs.find(item => Number(item?.tab_type) === SEARCH_TAB)
+    || tabs.find(item => Number(item?.tab_type) === FALLBACK_SEARCH_TAB);
   if (!tab) throw appError('App 搜索暂未返回短剧结果', 'APP_TAB_MISSING');
   const seen = new Set(), results = [];
   for (const cell of Array.isArray(tab.data) ? tab.data : []) {
-    const video = (Array.isArray(cell?.video_data) ? cell.video_data : [])
-      .find(item => /^\d{1,30}$/.test(String(item?.series_id || '')));
-    // 有 video_data 的正剧 cell
-    if (video) {
+    // 嵌套候选（顶层正剧 + lynx_data 系列剧子 cell）；不可播合集整体跳过（任务 105）
+    for (const { cell: srcCell, video } of extractCellCandidates(cell)) {
+      if (isUnplayableAlbum(video)) continue;
       const detail = detailOf(video);
       const seriesId = String(video.series_id);
-      const title = cleanTitle(cell?.search_high_light?.title?.text || video.title || cell?.cell_name || '');
+      // alias_name 标题提升（移植 zfdang #133）：高亮别名以基础名开头时用别名——
+      // 《持械入宋》→《持械入宋：第一季》，同季聚合按标题解析直接受益
+      const baseTitle = cleanTitle(srcCell?.search_high_light?.title?.text || video.title || srcCell?.cell_name || '');
+      const aliasTitle = cleanTitle(srcCell?.search_high_light?.alias_name?.text || video?.alias_name || '');
+      const title = baseTitle && aliasTitle && aliasTitle.startsWith(baseTitle) ? aliasTitle : baseTitle;
       if (!title || seen.has(seriesId)) continue;
       seen.add(seriesId);
-      const intro = cleanTitle(video?.series_intro || detail?.series_intro || video?.video_desc || cell?.series_intro || '');
+      const intro = cleanTitle(video?.series_intro || detail?.series_intro || video?.video_desc || srcCell?.series_intro || '');
       const tags = (Array.isArray(video?.tags) ? video.tags : Array.isArray(video?.category_list) ? video.category_list : schemaTags(video?.category_schema));
       results.push({
         series_id: seriesId,
@@ -105,7 +147,6 @@ function parseSearchPayload(payload, { page = 1, keyword = '' } = {}) {
         source: 'hongguo',
         url: `https://hongguoduanju.com/detail?series_id=${seriesId}`,
       });
-      continue;
     }
     // subscribe_items 结构（2026-12 上游新增）：系列剧/其他版本/预约未上线季等剧集条目
     // （item_id_str 即 series_id，无正片数据）。预约未上线剧（如「预计1月上线」）的

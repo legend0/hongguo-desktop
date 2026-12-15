@@ -14,9 +14,19 @@ let cachedTranscoderAvailable = false;
 function binaryPath() {
   if (process.env.HONGGUO_BVC2_FFMPEG) return process.env.HONGGUO_BVC2_FFMPEG;
   const executable = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
-  return process.resourcesPath
-    ? path.join(process.resourcesPath, 'bytevc2', executable)
-    : path.resolve(__dirname, '../../../build/bytevc2', process.arch, executable);
+  // 任务 106：process.resourcesPath 在 electron dev 模式同样有值（指向
+  // node_modules/electron/dist/resources，那里不会有 bytevc2）——旧逻辑被它短路，
+  // dev 下 transcoderAvailable() 恒为 false，ByteVC2-only 集误报"播放器暂不支持"。
+  // 改为按实际存在性探测：打包态命中 resources 随包副本，dev 命中源码树 build/bytevc2
+  const candidates = [];
+  if (process.resourcesPath) candidates.push(path.join(process.resourcesPath, 'bytevc2', executable));
+  candidates.push(path.resolve(__dirname, '../../../build/bytevc2', process.arch, executable));
+  for (const candidate of candidates) {
+    try {
+      if (fsSync.statSync(candidate).isFile()) return candidate;
+    } catch (_) { /* 候选不存在，尝试下一个 */ }
+  }
+  return candidates[candidates.length - 1];
 }
 
 /**

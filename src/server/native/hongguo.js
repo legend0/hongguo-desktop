@@ -9,6 +9,7 @@ const logger = require('../services/logger');
 const appSource = require('./app-source');
 const { getPlaybackDevice, DEFAULT_VERIFIED_DEVICE } = require('./playback-device');
 const { directoryItemsRequest, DIRECTORY_APIS } = require('../play/requests');
+const hgSniff = require('./hongguo-web-sniff');
 
 const API = "https://api5-normal-sinfonlineb.fqnovel.com";
 const UA = "com.phoenix.read/71532 (Linux; U; Android 9; SM-N9860; Build/PQ3A.190705.10241111;tt-ok/3.12.13.20)";
@@ -194,6 +195,19 @@ async function fetchSiteHtml(url, timeout = 30000, signal, { trustedOfficialDns 
  */
 function parseEpisodeListHtml(html, seriesId) {
   const router = require('./catalog').readRouterData(html);
+  return parseRouterDetail(router, seriesId, 'web');
+}
+
+/**
+ * 官网 router 数据 → 分集列表解析核心（parseEpisodeListHtml 与嗅探通道共用，任务 102）。
+ * 输入为 readRouterData 产物或嗅探窗口直读的 window._ROUTER_DATA，结构同构。
+ * @param {object} router - loaderData 结构（detail_page / player 页键）
+ * @param {string} seriesId - 剧集编号（身份校验，防止把推荐位元数据当成当前剧）
+ * @param {string} source - 来源标记（'web' 直连 / 'web-sniff' 嗅探窗口）
+ * @returns {object} 与官网路径同构的分集数据
+ * @throws {Error} 身份校验失败或 vid_list 缺失/异常时抛出
+ */
+function parseRouterDetail(router, seriesId, source) {
   const data = router.loaderData?.['player_(series_id)/page']
     ?? router.loaderData?.['player_(series_id)/(vid)/page']
     ?? router.loaderData?.detail_page;
@@ -258,7 +272,7 @@ function parseEpisodeListHtml(html, seriesId) {
     episode_label: episodeLabel,
     social_info: socialInfo,
     celebrities,
-    source: 'web', // 标记来源，便于排查
+    source, // 标记来源（'web' 官网直连 / 'web-sniff' 嗅探窗口），便于排查
   };
 }
 
@@ -273,6 +287,18 @@ function parseEpisodeListHtml(html, seriesId) {
  */
 function parseSeriesMetaHtml(html, seriesId) {
   const router = require('./catalog').readRouterData(html);
+  return parseSeriesMetaRouter(router, seriesId);
+}
+
+/**
+ * 官网 router 数据 → 剧集元数据解析核心（直连 HTML 与嗅探窗口共用，任务 102）。
+ * 输入为 readRouterData 产物或嗅探窗口直读的 window._ROUTER_DATA，结构同构。
+ * @param {object} router - loaderData 结构（detail_page / player 页键）
+ * @param {string} seriesId - 剧集编号（身份校验，防止把推荐位元数据当成当前剧）
+ * @returns {{series_title: string, cover: string, intro: string, tags: string[], celebrities: Array, social_info: Object|null}} 剧集元数据
+ * @throws {Error} 身份校验失败（响应不含当前剧或明确报错）时抛出
+ */
+function parseSeriesMetaRouter(router, seriesId) {
   const data = router.loaderData?.detail_page
     ?? router.loaderData?.['player_(series_id)/page']
     ?? router.loaderData?.['player_(series_id)/(vid)/page'];
@@ -584,16 +610,14 @@ async function fetchEpisodeVidsFromDirectory(seriesId, deadline = 0) {
  * @returns {Promise<Object>} 与官网路径同构的分集数据（source='directory'）
  * @throws {Error} 目录接口无有效响应时抛出
  */
-async function fetchEpisodeListFromDirectory(seriesId, deadline = 0) {
-  const vids = await fetchEpisodeVidsFromDirectory(seriesId, deadline);
-  // 官网详情页元数据：身份校验通过才采用（parseSeriesMetaHtml 校验 series_id 一致）
-  let meta = null;
-  try {
-    const html = await fetchSiteHtml(`${SITE_ORIGIN}/detail?series_id=${encodeURIComponent(String(seriesId))}`, 6000);
-    meta = parseSeriesMetaHtml(html, String(seriesId));
-  } catch (error) {
-    logger.warn('HongguoNative', `目录回退路径的官网元数据获取失败: seriesId=${seriesId}, 原因: ${error.message}`);
-  }
+/**
+ * 目录 vid + 元数据组装（fetchEpisodeListFresh 的 App 主通道产物，任务 102）。
+ * @param {string} seriesId - 剧集编号
+ * @param {string[]} vids - 目录接口取回的纯数字 vid 列表（保序）
+ * @param {object|null} meta - parseSeriesMetaRouter 产物（可为 null，元数据缺失时标题留兜底）
+ * @returns {Object} 与官网路径同构的分集数据（source='directory'）
+ */
+function buildDirectoryDetail(seriesId, vids, meta) {
   const episodes = vids.map((vid, i) => ({
     vid,
     vid_index: i + 1,
@@ -618,21 +642,91 @@ async function fetchEpisodeListFromDirectory(seriesId, deadline = 0) {
   };
 }
 
+/**
+ * 详情元数据并行通道（任务 102：与目录 vid 同时发起，总耗时≈元数据通道耗时）。
+ * 官网 detail 页 SSR 元数据直连（通常 <1.5s，被 TLS 拦截时快速失败）→
+ * 嗅探窗口（真实 Chromium TLS）直读 router 数据兜底。
+ * @param {string} seriesId - 剧集编号
+ * @param {number} [deadline=0] - 总截止时间戳（毫秒，0 表示不限）
+ * @returns {Promise<object>} parseSeriesMetaRouter 产物
+ * @throws {Error} 直连与嗅探均失败时抛出（调用方留空元数据继续组装）
+ */
+async function fetchSeriesMetaFast(seriesId, deadline = 0) {
+  try {
+    const budget = deadline ? Math.min(6000, Math.max(1, deadline - Date.now())) : 6000;
+    const html = await fetchSiteHtml(`${SITE_ORIGIN}/detail?series_id=${encodeURIComponent(String(seriesId))}`, budget);
+    return parseSeriesMetaHtml(html, String(seriesId));
+  } catch (directError) {
+    if (hgSniff.sniffAvailable()) {
+      const router = await hgSniff.sniffDetailRouter(seriesId);
+      return parseSeriesMetaRouter(router, String(seriesId));
+    }
+    throw directError;
+  }
+}
+
+/**
+ * App 目录接口分集组装（fetchEpisodeListFresh 的主通道，任务 102 App 优先）。
+ * 分集 vid 走 App 目录接口；元数据由调用方并行传入（官网直连 → 嗅探兜底），
+ * 拿不到则留空由上层兜底（season.ts 对《未命名短剧》跳过同季聚合）。
+ * @param {string} seriesId - 剧集编号
+ * @param {number} [deadline=0] - 总截止时间戳（毫秒，0 表示不限）
+ * @param {Promise<object>|null} [metaPromise=null] - 并行元数据 promise（可拒绝，内部捕获）
+ * @returns {Promise<Object>} 与官网路径同构的分集数据（source='directory'）
+ * @throws {Error} 目录接口无有效响应时抛出
+ */
+async function fetchEpisodeListFromDirectory(seriesId, deadline = 0, metaPromise = null) {
+  const vids = await fetchEpisodeVidsFromDirectory(seriesId, deadline);
+  // 元数据：身份校验通过才采用（parseSeriesMetaRouter 校验 series_id 一致）
+  let meta = null;
+  try {
+    meta = metaPromise ? await metaPromise : null;
+  } catch (error) {
+    logger.warn('HongguoNative', `详情元数据获取失败（留空由上层兜底）: seriesId=${seriesId}, 原因: ${error.message}`);
+  }
+  return buildDirectoryDetail(seriesId, vids, meta);
+}
+
 async function fetchEpisodeListFresh(seriesId, { deadline = 0 } = {}) {
-  let webError;
+  // 任务 102：详情 App 优先——目录接口是 vid 的稳定接口通道（实测 ~300ms），
+  // 官网直连被 TLS 指纹拦截（444）时旧串行链路要先空耗 2s+。目录 vid 与元数据
+  // 并行发起（元数据：官网直连 SSR → 嗅探窗口兜底），总耗时≈元数据通道耗时
+  const sid = String(seriesId);
+  const metaPromise = fetchSeriesMetaFast(sid, deadline);
+  metaPromise.catch(() => {}); // 防 dangling rejection（目录失败路径不再 await 它）
+  let dirError = null;
+  try {
+    const vids = await fetchEpisodeVidsFromDirectory(sid, deadline);
+    let meta = null;
+    try {
+      meta = await metaPromise;
+    } catch (error) {
+      logger.warn('HongguoNative', `详情元数据获取失败（留空由上层兜底）: seriesId=${sid}, 原因: ${error.message}`);
+    }
+    return buildDirectoryDetail(sid, vids, meta);
+  } catch (error) {
+    dirError = error;
+    logger.warn('HongguoNative', `App目录接口未命中，回退官网直连/嗅探: seriesId=${sid}, 原因: ${error.message}`);
+  }
+  // 目录接口失败（罕见）→ 官网 Web 直连（vid+元数据一次拿全）→ 嗅探窗口兜底
+  let webError = null;
   try {
     return await fetchEpisodeListFromWeb(seriesId, deadline);
   } catch (error) {
     webError = error;
-    logger.warn('HongguoNative', `官网网页分集获取未命中，回退至App目录接口: seriesId=${seriesId}, 原因: ${error.message}`);
+    logger.warn('HongguoNative', `官网网页分集获取未命中: seriesId=${sid}, 原因: ${error.message}`);
   }
-  try {
-    return await fetchEpisodeListFromDirectory(seriesId, deadline);
-  } catch (error) {
-    // 旧 preload 备用通道（/novel/player/multi_video_detail/preload/v1 + v3 Argus 签名）
-    // 2026-11-27 起被网关要求 v5 签名而失效（响应不含请求剧集），整体移除。
-    throw new Error(`获取分集失败：官网数据源（${webError.message}），App目录接口（${error.message}）`);
+  if (hgSniff.sniffAvailable()) {
+    try {
+      const router = await hgSniff.sniffDetailRouter(seriesId);
+      const data = parseRouterDetail(router, seriesId, 'web-sniff');
+      logger.info('HongguoNative', `嗅探详情页分集获取成功: seriesId=${seriesId}, 共 ${data.episodes.length} 集`);
+      return data;
+    } catch (error) {
+      logger.warn('HongguoNative', `嗅探详情页未命中: seriesId=${seriesId}, 原因: ${error.message}`);
+    }
   }
+  throw new Error(`获取分集失败：App目录接口（${dirError.message}），官网数据源（${webError?.message || '未知'}）`);
 }
 
 /**
