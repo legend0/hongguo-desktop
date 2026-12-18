@@ -39,6 +39,6 @@
   },
   "dependencies": {
     "electron-updater": "^6.8.11",
-    "openhongguo": "^0.3.0"
+    "openhongguo": "^0.4.1"
   }
 }

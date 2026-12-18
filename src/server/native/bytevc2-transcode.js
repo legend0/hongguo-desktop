@@ -68,7 +68,19 @@ function transcoderAvailable() {
   return cachedTranscoderAvailable;
 }
 
-async function transcodeBytevc2(buffer, key, signal) {
+/**
+ * 转码输出上限随片源时长缩放（crf25 ultrafast 实测约 0.7MB/s，留 3 倍余量），
+ * 最低 128MB、封顶 1GB——原固定 128MB 会让长剧集（>168s）在转码中途被杀（参考 zfdang #140）
+ * @param {number} durationSec - 片源时长（秒），无效时回退 128MB 基准
+ * @returns {number} 转码输出上限字节数
+ */
+function transcodeLimitBytes(durationSec) {
+  const base = 128 * 1024 * 1024;
+  if (!Number.isFinite(durationSec) || durationSec <= 0) return base;
+  return Math.min(1024 * 1024 * 1024, Math.max(base, Math.ceil(durationSec * 2.2 * 1024 * 1024)));
+}
+
+async function transcodeBytevc2(buffer, key, signal, durationSec) {
   signal?.throwIfAborted();
   if (!Buffer.isBuffer(key) || ![0, 16].includes(key.length)) throw new Error('ByteVC2 片源密钥无效');
   if (!key.length) assertUnencryptedMp4(buffer);
@@ -99,7 +111,7 @@ async function transcodeBytevc2(buffer, key, signal) {
       timer.unref?.();
       const sizeCheck = setInterval(() => {
         fs.stat(output).then(stat => {
-          if (stat.size >= 128 * 1024 * 1024 && !settled) {
+          if (stat.size >= transcodeLimitBytes(durationSec) && !settled) {
             stoppedReason = 'ByteVC2 视频转换结果过大';
             child.kill();
           }
@@ -118,13 +130,13 @@ async function transcodeBytevc2(buffer, key, signal) {
       if (signal?.aborted) abort();
     });
     const stat = await fs.stat(output);
-    if (!stat.size || stat.size >= 128 * 1024 * 1024) throw new Error('ByteVC2 视频转换结果过大或为空');
+    if (!stat.size || stat.size >= transcodeLimitBytes(durationSec)) throw new Error('ByteVC2 视频转换结果过大或为空');
     return await fs.readFile(output, { signal });
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
 }
-async function* streamBytevc2(buffer, key, signal) {
+async function* streamBytevc2(buffer, key, signal, durationSec) {
   signal?.throwIfAborted();
   if (!Buffer.isBuffer(key) || ![0, 16].includes(key.length)) throw new Error('ByteVC2 片源密钥无效');
   if (!key.length) assertUnencryptedMp4(buffer);
@@ -153,10 +165,11 @@ async function* streamBytevc2(buffer, key, signal) {
     timer = setTimeout(abort, 5 * 60 * 1000);
     timer.unref?.();
     let size = 0;
+    const limitBytes = transcodeLimitBytes(durationSec);
     for await (const chunk of child.stdout) {
       signal?.throwIfAborted();
       size += chunk.length;
-      if (size > 128 * 1024 * 1024) throw new Error('ByteVC2 视频转换结果过大');
+      if (size > limitBytes) throw new Error('ByteVC2 视频转换结果过大');
       yield chunk;
     }
     const result = await completion;
@@ -169,4 +182,4 @@ async function* streamBytevc2(buffer, key, signal) {
     await fs.rm(dir, { recursive: true, force: true });
   }
 }
-module.exports = { binaryPath, supportsHevcDecoder, transcoderAvailable, transcodeBytevc2, streamBytevc2 };
+module.exports = { binaryPath, supportsHevcDecoder, transcoderAvailable, transcodeLimitBytes, transcodeBytevc2, streamBytevc2 };

@@ -20,6 +20,28 @@ const STREAM_UA = `com.phoenix.read/74332 (Linux; U; Android ${DEFAULT_PROFILE.o
 /** 客户端单例 promise（懒加载，失败时清空以便下次重试） */
 let clientPromise = null;
 
+/** 设备重置互斥 promise（并发解析共享同一次 resetDevice，防连环重置风暴） */
+let resettingDevice = null;
+
+/** SDK 设备类错误码：设备被拒 / 匿名限流（空响应），重置设备后可恢复 */
+const DEVICE_ISSUE_CODES = ['DEVICE_REJECTED', 'ANONYMOUS_LIMITED'];
+
+/**
+ * 互斥重置 SDK 匿名设备（旧版 SDK 无此 API 时静默跳过）。
+ * @param {object} client - openhongguo Client 实例
+ * @returns {Promise<void>} 重置完成（失败也视为完成，不阻塞重试）
+ */
+function resetDeviceOnce(client) {
+  if (typeof client?.resetDevice !== 'function') return Promise.resolve();
+  if (!resettingDevice) {
+    resettingDevice = Promise.resolve()
+      .then(() => client.resetDevice())
+      .catch(() => {})
+      .finally(() => { resettingDevice = null; });
+  }
+  return resettingDevice;
+}
+
 /**
  * 懒加载 openhongguo 客户端单例（首次调用加载 WASM 并复用持久化设备档案）。
  * @returns {Promise<object>} openhongguo Client 实例
@@ -93,7 +115,17 @@ async function resolveViaOpenhongguo(vid, { signal, timeoutMs = 10000 } = {}) {
     let client;
     try {
         client = await withDeadline(getClient(), timeoutMs, signal);
-        const result = await withDeadline(client.resolvePlayback(String(vid)), timeoutMs, signal);
+        const vidStr = String(vid);
+        let result;
+        try {
+            result = await withDeadline(client.resolvePlayback(vidStr), timeoutMs, signal);
+        } catch (error) {
+            // 设备被拒/匿名限流：重置匿名设备后重试一次（参考 zfdang #142，SDK 0.4.1 新增 resetDevice）
+            if (!DEVICE_ISSUE_CODES.includes(error?.code)) throw error;
+            logger.warn('Openhongguo', `兜底解析遇 ${error.code}，重置匿名设备后重试: vid=${vid}`);
+            await withDeadline(resetDeviceOnce(client), timeoutMs, signal);
+            result = await withDeadline(client.resolvePlayback(vidStr), timeoutMs, signal);
+        }
         const playback = result?.playback;
         if (!playback || !Array.isArray(playback.streams)) return null;
         const contentKeyHex = result.contentKey?.key || null;
