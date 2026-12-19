@@ -155,8 +155,8 @@ function helios(khronos) {
 function branchOf(url, body, khronos) { const bodyMd5 = body ? crypto.createHash('md5').update(body).digest() : Buffer.alloc(16); const q = sm3(url.split('?')[1]); const iv = getIv(getIv(getIv(0x20230928, q), bodyMd5), le32(khronos)); const low = iv & 15; return low - (((low * 171) >> 9) * 3); }
 /**
  * 构造详情/分集域签名请求（真 Argus 551 + Ladon，对照 demo PR#92）。
- * 任务 64：播放取址已切换至 v5 移动端签名（src/server/play/requests.js playbackRequestV5），
- * 本函数仅剩 hongguo.js 的详情/分集接口复用（multi_video_detail/preload 域仍走 v3 Argus）。
+ * 任务 64：播放取址已迁至 src/server/play/requests.js（2026-12-18 起为播放器签名 video_tab
+ * 主通道），本函数仅剩 hongguo.js 的详情/分集接口复用（multi_video_detail/preload 域仍走 v3 Argus）。
  * 真 Argus 签名不依赖 hash 分支，无需 branchOf 试探循环；请求头由 PlayerSigner
  * 生成（x-ss-req-ticket/x-khronos/x-ladon/x-argus/x-ss-stub），不再携带
  * x-gorgon/x-helios/x-medusa（demo 更新后播放域已全部移除旧四头）。

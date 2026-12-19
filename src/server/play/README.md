@@ -2,16 +2,18 @@
 
 > 职责边界：**只负责播放地址（片源 URL + 内容密钥）的获取与解析**。
 > 搜索/目录/元数据/登录/弹幕等域的 v3 签名与传输层仍在 [app-source.js](../native/app-source.js)；
-> 本模块对播放域按参考项目 PR#106（commit 48f956f）切换至 **v04.10.03 移动端签名机制（v5）**。
+> 2026-12-18 起播放主通道切换为**播放器 551 Argus/Ladon 签名 video_tab GET**
+>（参考 zfdang PR#143；v5 POST video_model/v1 已被网关全量空响应淘汰）。
 
 ## 文件结构
 
 | 文件 | 职责 |
 |---|---|
 | [index.js](./index.js) | 对外门面：`fetchAppPlayUrl`（取址入口，熔断 + 并发去重 + openhongguo 兜底）、`clearEntryCache`、`isHevcCodec` |
-| [upstream.js](./upstream.js) | 上游取址编排：端点阶梯、设备偏好路由、在途去重、取址缓存、三轮设备恢复阶梯、v5 业务 payload |
-| [requests.js](./requests.js) | 请求构造：`playbackRequestV5`（v5 签名播放请求）、`shortplayRequest`（番茄短剧降级，仍走 v3 PlayerSigner） |
-| [v5-sign.js](./v5-sign.js) | v5 加密算法核心：`hashF13V5` / `AesV3V5` / `medusaV5` / `heliosV5` / `signPlaybackV5`（移植自 N3urda/hongguoTV，GPL-3.0-only） |
+| [upstream.js](./upstream.js) | 上游取址编排：通道阶梯、设备偏好路由、在途去重、取址缓存、三轮设备恢复阶梯 |
+| [requests.js](./requests.js) | 请求构造：`videoTabRequest`（播放器签名 video_tab 主通道）、`shortplayRequest`（番茄短剧降级，仍走 v3 PlayerSigner）、`directoryItemsRequest`（全集目录，v5 签名） |
+| [v5-sign.js](./v5-sign.js) | v5 加密算法核心：`signPlaybackV5` 等（移植自 N3urda/hongguoTV，GPL-3.0-only；现供目录接口沿用） |
+| [../native/playback-signature.js](../native/playback-signature.js) | 播放器专用 551 Argus/Ladon 签名 `signPlayer`（源自 jackotom/hongguo-drama / hongguoTV Argus.kt，GPL-3.0-only） |
 | [entry.js](./entry.js) | 片源解析：spade_a 密钥派生、spade URL 解密（AES-128-CBC）、地址安全校验、codec 分级（HEVC 感知）、`parseEntryPlayInfo` |
 | [util.js](./util.js) | 共享工具：URL 编码、UA 构建、片源域白名单校验（app-source 也复用其中部分） |
 
@@ -69,18 +71,19 @@ fetchAppPlayUrl(vid)
   ├─ 同 vid 并发去重（StrictMode 双挂载 / 双击只发一次）
   ├─ 缓存命中（3min TTL）→ 直接解析片源
   └─ resolveUpstreamEntry（三轮设备阶梯，换机 ≤2 台）
-       ├─ ① 当前设备：buildPlaybackSteps ≤2 端点（偏好路由置顶 + 1 异构备通道）
-       ├─ 新设备注册 15s 内空响应 → 等 1.5s 仅重试主端点一次
-       ├─ ② 空响应 → 切基准设备（单端点 1 请求，不消耗注册配额）
+       ├─ ① 当前设备：buildPlaybackSteps ≤2 通道（播放器签名 video_tab 主通道
+       │     + 番茄短剧备通道；偏好路由置顶；video_tab 网络异常换域名重试一次）
+       ├─ 新设备注册 15s 内空响应 → 等 1.5s 仅重试主通道一次
+       ├─ ② 空响应 → 切基准设备（单通道 1 请求，不消耗注册配额）
        ├─ ③ 仍空响应 → 注册全新匿名设备重试（终局）
        └─ 全空 → openhongguo SDK 兜底一次（仅 EMPTY_RESPONSE/MISSING_MODEL）
             └─ 失败 → 上抛原错误（熔断器记账）
 ```
 
-- **空响应即弃用设备**（对齐 openhongguo）：设备身份被风控标记时换端点无效，
-  `runPlaybackSteps` 收到 EMPTY_RESPONSE 立即终止本设备剩余端点；
-- 单次播放最坏请求量 ≤7（正常首端点命中仅 1 次；缓存命中 0 次）；
-- 偏好路由：设备上次成功通道（multi/shortplay）下次置顶；短剧偏好 5min TTL。
+- **空响应即弃用设备**（对齐 openhongguo）：设备身份被风控标记时换通道无效，
+  `runPlaybackSteps` 收到 EMPTY_RESPONSE 立即终止本设备剩余通道；
+- 单次播放最坏请求量 ≤5（正常首通道命中仅 1 次；缓存命中 0 次）；
+- 偏好路由：设备上次成功通道（tab/shortplay）下次置顶；短剧偏好 5min TTL。
 
 ## 番茄短剧降级通道
 

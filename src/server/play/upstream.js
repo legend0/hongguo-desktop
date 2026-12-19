@@ -1,25 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // 上游取址编排：多端点阶梯 / 设备偏好路由 / 在途去重 / 缓存 / 三轮设备恢复阶梯。
 // 迁移自 app-source.js（entryCache/preferredRoute/inFlight/buildPlaybackSteps/
-// runPlaybackSteps/resolveUpstreamEntry），播放请求已切换至 v5 移动端签名。
+// runPlaybackSteps/resolveUpstreamEntry）。2026-12-18 起主通道切换为播放器签名
+// video_tab GET（参考 zfdang PR#143；v5 POST video_model/v1 已被网关全量空响应淘汰）。
 const crypto = require('node:crypto');
 const logger = require('../services/logger');
 const { getPlaybackDevice, DEFAULT_VERIFIED_DEVICE } = require('../native/playback-device');
 const loginState = require('../native/login-state');
 const { deviceKey } = require('../native/device-session');
-const { playbackRequestV5, videoTabRequest, shortplayRequest, SHORTPLAY_APIS } = require('./requests');
-const { H264_CODECS, HEVC_CODECS, BYTEVC2_CODECS } = require('./entry');
-
-// 播放端点阶梯（currentApp 7.4.7.32 协议，对照 hongguoTV MobilePlayback.kt 2026-12 main：
-// 主通道 reading.snssdk.com video_model/v1（单集扁平 payload），备选 PlayRetryPlan hosts
-// b/hl/lf 同路径；旧批量 preload/v1 端点已空响应淘汰——上游注释明确"batch preload 端点
-// 同会话能播也返回空 body"（issue #179），player/v1 更早淘汰）
-const VIDEO_APIS = [
-    'https://reading.snssdk.com/novel/player/video_model/v1/',
-    'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_model/v1/',
-    'https://api5-normal-hl.fqnovel.com/novel/player/video_model/v1/',
-    'https://api5-normal-lf.fqnovel.com/novel/player/video_model/v1/',
-];
+const { videoTabRequest, shortplayRequest, SHORTPLAY_APIS, VIDEO_TAB_APIS } = require('./requests');
 
 const entryCache = new Map();
 // 设备偏好路由（该设备上次成功的通道类型+端点，下次直接首选）与取址并发去重
@@ -82,21 +71,21 @@ function setPreferredRoute(devKey, kind, apiBase) {
 }
 
 /**
- * 构建设备的播放通道尝试序列（任务 63 风暴治理：每台设备最多 2 个端点）。
- * 偏好路由（该设备上次成功的通道）置顶，再补一个异构备通道（另一族端点的首个）；
- * 不再按 5 播放 + 3 短剧的全阶梯扫端点——空响应根因是设备/身份被风控标记，
+ * 构建设备的播放通道尝试序列（任务 63 风暴治理：每台设备最多 2 个通道）。
+ * 主通道为播放器签名 video_tab GET（zfdang PR#143，v5 POST 已被上游空响应淘汰）；
+ * 偏好路由（该设备上次成功的通道）置顶，再补一个异构备通道（番茄短剧）；
+ * 不再按全阶梯扫端点——空响应根因是设备/身份被风控标记，
  * 在同一设备上换端点只会烧请求配额（对齐 openhongguo：空响应即弃用设备）。
  * @param {string} devKey - 设备键（device_id）
- * @returns {{kind: 'multi'|'shortplay', apiBase: string}[]} 有序尝试步骤（长度 ≤ 2）
+ * @returns {{kind: 'tab'|'shortplay', apiBase: string}[]} 有序尝试步骤（长度 ≤ 2）
  */
 function buildPlaybackSteps(devKey) {
     const pref = getPreferredRoute(devKey);
-    const multiPrimary = pref?.kind === 'multi' && VIDEO_APIS.includes(pref.apiBase) ? pref.apiBase : VIDEO_APIS[0];
     const shortPrimary = pref?.kind === 'shortplay' && SHORTPLAY_APIS.includes(pref.apiBase) ? pref.apiBase : SHORTPLAY_APIS[0];
     if (pref?.kind === 'shortplay') {
-        return [{ kind: 'shortplay', apiBase: pref.apiBase }, { kind: 'multi', apiBase: VIDEO_APIS[0] }];
+        return [{ kind: 'shortplay', apiBase: pref.apiBase }, { kind: 'tab', apiBase: VIDEO_TAB_APIS[0] }];
     }
-    return [{ kind: 'multi', apiBase: multiPrimary }, { kind: 'shortplay', apiBase: shortPrimary }];
+    return [{ kind: 'tab', apiBase: VIDEO_TAB_APIS[0] }, { kind: 'shortplay', apiBase: shortPrimary }];
 }
 
 /** 响应批量写入取址缓存（3 分钟 TTL，容量 64，与 demo cacheResponseEntries 一致） */
@@ -124,61 +113,47 @@ function cacheResponseEntries(response) {
  *   抛 DEVICE_REJECTED 交由上层标记失败并走阶梯下一轮换设备；
  * - 上游显式限流（RATE_LIMITED，参考 478f006 Retry-After 判定）直接上抛终止本轮，
  *   不换端点、不换设备、不烧注册配额；
- * - 空响应立即终止本设备全部通道（设备身份已被风控标记，换端点无效，
+ * - 空响应/未含当前集模型立即终止本设备全部通道（设备身份已被风控标记，换端点无效，
  *   返回 allEmpty=true 交由上层换设备，对齐 openhongguo 空响应即弃用设备）；
- * - 网络类错误（非空响应）最多换一次异构端点重试（不同域名族）；
+ * - 网络类错误（非空响应）换端点重试（video_tab 三域名阶梯）；
  * 步骤序列由 buildPlaybackSteps 提供（≤2 步），单设备请求量上限 2。
  * @param {{kind: string, apiBase: string}[]} steps - 通道尝试序列
  * @param {string} vid - 分集编号
- * @param {string} payload - 播放业务 JSON 请求体（明文）
  * @param {Object} device - 设备身份
  * @param {Function} execRequestJson - 传输层执行器（requestJson 包装，附诊断字段）
  * @param {number} deadline - 取址截止时间戳（毫秒）
  * @param {AbortSignal} signal - 中止信号
  * @returns {Promise<{response: Object|null, lastError: Error|null, allEmpty: boolean}>} 取址结果
  */
-async function runPlaybackSteps(steps, vid, payload, device, execRequestJson, deadline, signal) {
+async function runPlaybackSteps(steps, vid, device, execRequestJson, deadline, signal) {
     const devKey = deviceKey(device);
     let lastError = null;
     let allEmpty = true;
-    let skipRemainingMulti = false;
-    let loggedMultiRetry = false;
     let loggedShortplay = false;
 
     for (let i = 0; i < steps.length; i++) {
         const step = steps[i];
-        if (step.kind === 'multi' && skipRemainingMulti) continue;
         signal.throwIfAborted();
         if (deadline - Date.now() <= 0) break;
 
         try {
-            if (step.kind === 'multi') {
-                const signed = playbackRequestV5(payload, device, step.apiBase);
-                const resp = await execRequestJson(signed.url, { method: 'POST', headers: signed.headers, data: signed.body }, deadline, signal);
-                const bizCode = Number(resp?.Code || resp?.code || 0);
-                if (bizCode !== 0) {
-                    // 业务码设备拒绝（参考 14771e0：10001/10002/110001 为身份过期标志）；
-                    // 设备失败计数由传输层 recordResponse（BUSINESS_REJECTED）完成
-                    if (bizCode === 10001 || bizCode === 10002 || bizCode === 110001) {
-                        throw Object.assign(new Error('播放接口拒绝该设备身份'), { code: 'DEVICE_REJECTED', bizCode });
-                    }
+            if (step.kind === 'tab') {
+                // 播放器签名 video_tab GET 主通道（zfdang PR#143）：
+                // 响应 video_model_data（顶层或 data 包装）→ 统一为 { data: { [vid]: { video_model } } }
+                const signed = videoTabRequest(vid, device, step.apiBase);
+                const resp = await execRequestJson(signed.url, { method: 'GET', headers: signed.headers }, deadline, signal);
+                if (Number(resp?.Code || resp?.code || 0) !== 0) {
                     throw Object.assign(new Error('App 接口暂未提供本集播放信息'), { code: 'BUSINESS_REJECTED' });
                 }
-                // 单集扁平响应归一（currentApp video_model/v1：data.video_model 直挂）：
-                // 包装为播放阶梯统一形态 { data: { [vid]: { video_model } } }，
-                // 使缓存写入/命中判断/entry 解析与批量形态共用同一条下游链路
-                const flatModel = resp?.data?.video_model;
-                if (flatModel) {
-                    const normalized = { code: 0, data: { [vid]: { video_model: flatModel } } };
-                    cacheResponseEntries(normalized);
-                    setPreferredRoute(devKey, 'multi', step.apiBase);
-                    return { response: normalized, allEmpty: false };
+                const data = resp?.data?.video_model_data || resp?.video_model_data || resp?.data?.['1004'] || resp?.data;
+                const model = data?.[vid]?.video_model;
+                if (!model) {
+                    throw Object.assign(new Error('video_tab 未返回当前集模型'), { code: 'EMPTY_RESPONSE' });
                 }
-                cacheResponseEntries(resp);
-                const dataEntries = resp?.data?.['1004'] || resp?.data;
-                const hasEntry = Boolean(dataEntries?.[vid] || entryCache.get(vid)?.entry);
-                if (hasEntry) setPreferredRoute(devKey, 'multi', step.apiBase);
-                return { response: resp, allEmpty: false };
+                const normalized = { code: 0, data: { [vid]: { video_model: model } } };
+                cacheResponseEntries(normalized);
+                setPreferredRoute(devKey, 'tab', step.apiBase);
+                return { response: normalized, allEmpty: false };
             }
 
             const shortSigned = shortplayRequest(vid, device, step.apiBase);
@@ -199,13 +174,15 @@ async function runPlaybackSteps(steps, vid, payload, device, execRequestJson, de
             lastError = err;
             if (err.code !== 'EMPTY_RESPONSE') {
                 allEmpty = false;
-                if (step.kind === 'multi') skipRemainingMulti = true;
+                // 网络类错误：video_tab 换域名重试一次（阶梯下一格的 tab 步骤）
             }
-            const nextStep = steps.slice(i + 1).find(candidate => !(candidate.kind === 'multi' && skipRemainingMulti));
-            if (nextStep?.kind === 'multi' && err.code === 'EMPTY_RESPONSE' && !loggedMultiRetry) {
-                loggedMultiRetry = true;
-                logger.warn('AppSource', '播放接口返回空响应，尝试备用接口重试...');
-            } else if (nextStep?.kind === 'shortplay' && !loggedShortplay) {
+            const nextStep = steps.slice(i + 1).find(candidate => candidate.kind === 'tab');
+            if (nextStep && err.code !== 'EMPTY_RESPONSE' && step.kind === 'tab') {
+                logger.warn('AppSource', `video_tab 网络异常（${err.code}），换域名重试...`);
+                steps.splice(i + 1, 0, { kind: 'tab', apiBase: VIDEO_TAB_APIS[(VIDEO_TAB_APIS.indexOf(step.apiBase) + 1) % VIDEO_TAB_APIS.length] });
+                continue;
+            }
+            if (steps.slice(i + 1).some(candidate => candidate.kind === 'shortplay') && !loggedShortplay) {
                 loggedShortplay = true;
                 logger.warn('AppSource', '红果接口受阻，降级至番茄小说短剧备用通道...');
             }
@@ -214,91 +191,6 @@ async function runPlaybackSteps(steps, vid, payload, device, execRequestJson, de
         }
     }
     return { response: null, lastError, allEmpty };
-}
-
-/**
- * video_tab 同身份兜底（参考 hongguoTV 478f006 tabVideoModel strict 形态）：
- * v5 播放元数据偶发"空 200"时，用当前注册身份对 video_tab 接口 GET 重查一次当前集；
- * video_id 参数严格精确匹配当前集（不取他集），取响应 data.video_model_data[id].video_model
- * （兼容 data["1004"] 嵌套与 data 直挂两种形态）。成功时包装为播放阶梯统一响应形态，
- * 失败（网络/业务码/结构不符）返回 null，由调用方继续走原有设备阶梯；
- * 上游显式限流（RATE_LIMITED，即响应带 Retry-After）原样上抛终止本轮。
- * @param {string} vid - 当前分集编号（严格精确匹配）
- * @param {Object} device - 当前注册设备身份（同身份重查，不重新注册）
- * @param {Function} execRequestJson - 传输层执行器（requestJson 包装，附诊断字段）
- * @param {number} deadline - 取址截止时间戳（毫秒）
- * @param {AbortSignal} signal - 中止信号
- * @returns {Promise<Object|null>} 兜底成功返回 { code: 0, data: { [vid]: { video_model } } }，失败返回 null
- * @throws {Error} 上游显式限流（RATE_LIMITED）时上抛
- */
-async function tryVideoTabFallback(vid, device, execRequestJson, deadline, signal) {
-    try {
-        const signed = videoTabRequest(vid, device);
-        const resp = await execRequestJson(signed.url, { method: 'GET', headers: signed.headers }, deadline, signal);
-        if (Number(resp?.Code || resp?.code || 0) !== 0) return null;
-        const data = resp?.data?.video_model_data || resp?.data?.['1004'] || resp?.data;
-        const model = data?.[vid]?.video_model;
-        if (!model) return null;
-        return { code: 0, data: { [vid]: { video_model: model } } };
-    } catch (err) {
-        if (err.code === 'RATE_LIMITED') throw err;
-        logger.warn('AppSource', `video_tab 同身份兜底未取到当前集（${err?.code || err?.message || '未知错误'}），继续设备阶梯...`);
-        return null;
-    }
-}
-
-/**
- * 判断分集条目的 video_model 是否为 ByteVC2 编码专属：
- * 含 ByteVC2 档位且无任何 H264 / HEVC 档位（fallback_api 外链形态编码未知，不判定）。
- * @param {Object} entry - 上游分集条目（含 video_model）
- * @returns {boolean} ByteVC2 专属返回 true
- */
-function isBytevc2OnlyModel(entry) {
-    try {
-        const raw = entry?.video_model;
-        const model = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        const list = Array.isArray(model?.video_list) ? Object.values(model.video_list) : [];
-        const codecs = list.map(item => String(item?.codec_type || item?.video_meta?.codec_type || '').toLowerCase());
-        if (!codecs.length) return false;
-        return codecs.some(codec => BYTEVC2_CODECS.includes(codec))
-            && !codecs.some(codec => H264_CODECS.includes(codec) || HEVC_CODECS.includes(codec));
-    } catch {
-        return false;
-    }
-}
-
-/**
- * ByteVC2 专属兜底重取（参考 hongguoTV ac3a1e2e / v0.16.13）：
- * video_tab 兜底常返回 ByteVC2 专属编码模型（电视端无法解码）；桌面端虽有 ffmpeg 转码
- * 通道但成本高——此场景下用同身份对备用域名（sinfonlineb，播放域未用过的集群）重取一次
- * 移动端单集模型（video_model/v1），若返回含 H264/HEVC 可直解/硬解档位的条目则替代使用；
- * 失败（网络/业务码/结构不符/仍为 ByteVC2 专属）返回 null 沿用 video_tab 模型。
- * 任务 63 风暴治理约束：仅在"阶梯全空 + video_tab 兜底且 ByteVC2 专属"的窄场景多 1 个请求。
- * @param {string} vid - 当前分集编号
- * @param {string} payload - 播放业务 JSON 请求体（与主阶梯一致）
- * @param {Object} device - 当前注册设备身份
- * @param {Function} execRequestJson - 传输层执行器
- * @param {number} deadline - 取址截止时间戳（毫秒）
- * @param {AbortSignal} signal - 中止信号
- * @returns {Promise<Object|null>} 重取成功返回播放阶梯统一响应形态，失败返回 null
- * @throws {Error} 上游显式限流（RATE_LIMITED）时上抛
- */
-async function retryMultiModelAlternateHost(vid, payload, device, execRequestJson, deadline, signal) {
-    try {
-        const signed = playbackRequestV5(payload, device,
-            'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/video_model/v1/');
-        const resp = await execRequestJson(signed.url, { method: 'POST', headers: signed.headers, data: signed.body }, deadline, signal);
-        if (Number(resp?.Code || resp?.code || 0) !== 0) return null;
-        const dataEntries = resp?.data?.['1004'] || resp?.data;
-        const entry = dataEntries?.[vid];
-        if (!entry?.video_model || isBytevc2OnlyModel(entry)) return null;
-        logger.info('AppSource', '备用域名重取到含 H264/HEVC 档位的模型，替代 video_tab 的 ByteVC2 专属模型');
-        return resp;
-    } catch (err) {
-        if (err.code === 'RATE_LIMITED') throw err;
-        logger.warn('AppSource', `备用域名重取未取到兼容模型（${err?.code || err?.message || '未知错误'}），沿用 video_tab 模型...`);
-        return null;
-    }
 }
 
 /** 等待在途取址任务完成（跟随调用方 signal 中止；最后一个等待者被中止时取消任务本身） */
@@ -334,7 +226,7 @@ let deviceProvenGood = false;
  * 同 vid 的并发取址共享同一次上游请求（调用方中止传播由 waitForInFlightEntry 处理）；
  * 强制刷新（refresh=true）清缓存与在途任务后重建。
  * 任务内部阶梯（本机自研，叠加于多端点阶梯之上）：
- * ① 当前设备全阶梯（空响应时叠加 video_tab 同身份 GET 兜底一次，参考 478f006）
+ * ① 当前设备通道阶梯（播放器签名 video_tab GET 主通道 + 番茄短剧备通道，zfdang PR#143）
  * → ② 新注册设备同步窗口重试 → ③ 非基准设备切基准重试（任务 53）
  * → ④ 设备池轮换重试（任务 74，参考 zfdang #108：空响应场景切历史可用设备，5 分钟防风暴）
  * → ⑤ 注册全新匿名设备重试（任务 53 实测可恢复）。
@@ -344,7 +236,7 @@ let deviceProvenGood = false;
  * @param {boolean} refresh - 是否强制刷新（绕过缓存与在途共享）
  * @param {AbortSignal} callerSignal - 调用方中止信号
  * @param {{speculative?: boolean}} [opts] - speculative=true 时为后台预取模式：
- *   只用当前设备打通道阶梯，不触发 video_tab 兜底与任何设备恢复/注册阶梯（对齐上游
+ *   只用当前设备打通道阶梯，不触发任何设备恢复/注册阶梯（对齐上游
  *   streamLadderWithCompatibility speculative 语义），空响应直接上抛由调用方静默
  * @returns {Promise<Object>} 上游分集条目（含 video_model）
  * @throws {Error} 三轮设备阶梯耗尽后上抛 lastError 或 MISSING_MODEL
@@ -369,15 +261,6 @@ async function resolveUpstreamEntry(vid, refresh, callerSignal, { speculative = 
 
     const job = { controller, waiters: new Set(), promise: null };
     job.promise = (async () => {
-        // currentApp 协议 payload（对照 hongguoTV MobilePlayback.kt currentApp 分支，2026-12）：
-        // 单集扁平结构（video_id 直挂顶层，device_level 4 / source 4，无 biz_param/dr_scene）；
-        // 批量 preload payload 已被网关空响应拒绝。随行预取分集改由 prefetchEntries
-        // 在主集成功后逐集补取（speculative 模式）
-        const payload = JSON.stringify({
-            video_id: vid, video_id_type: 0, device_level: 4,
-            need_all_video_definition: true, need_mp4_align: false,
-            use_os_player: false, video_platform: 1024, source: 4, from_video_id: '',
-        });
         const playbackId = crypto.randomUUID();
         // 传输层（requestJson）留在 app-source：设备会话注入/Cookie 合并对全接口统一生效
         const { requestJson, runWarmup } = require('../native/app-source');
@@ -395,13 +278,13 @@ async function resolveUpstreamEntry(vid, refresh, callerSignal, { speculative = 
         const runDeviceSteps = async (dev, { singleStep = false, syncRetry = true } = {}) => {
             const allSteps = buildPlaybackSteps(deviceKey(dev));
             const steps = singleStep ? allSteps.slice(0, 1) : allSteps;
-            let result = await runPlaybackSteps(steps, vid, payload, dev, execRequestJson, deadline, internalSignal);
+            let result = await runPlaybackSteps(steps, vid, dev, execRequestJson, deadline, internalSignal);
             if (!result.response && result.allEmpty && syncRetry && dev?.created_at
                 && (Date.now() - dev.created_at < FRESH_DEVICE_SYNC_WINDOW_MS)
                 && (deadline - Date.now() > FRESH_DEVICE_RETRY_DELAY_MS + 1000)) {
                 logger.info('AppSource', `新设备刚完成注册可能仍在跨集群同步中，等待 ${FRESH_DEVICE_RETRY_DELAY_MS}ms 后重试主端点...`);
                 await sleepWithSignal(FRESH_DEVICE_RETRY_DELAY_MS, internalSignal);
-                result = await runPlaybackSteps(allSteps.slice(0, 1), vid, payload, dev, execRequestJson, deadline, internalSignal);
+                result = await runPlaybackSteps(allSteps.slice(0, 1), vid, dev, execRequestJson, deadline, internalSignal);
             }
             return result;
         };
@@ -421,25 +304,6 @@ async function resolveUpstreamEntry(vid, refresh, callerSignal, { speculative = 
             // 单轮注册上限，不另设新冷却
             logger.warn('AppSource', `播放接口业务码 ${err.bizCode} 拒绝当前设备身份，切换设备重试... [iid=…${String(device.iid).slice(-4)}]`);
             result = { response: null, allEmpty: true, lastError: err };
-        }
-        // video_tab 同身份兜底（参考 478f006）：首轮阶梯空响应时，先用当前注册身份
-        // GET 重查一次当前集；限流（RATE_LIMITED）已在上方抛出不会进入本兜底；
-        // 兜底失败（返回 null）则继续走原有设备阶梯；speculative 预取模式跳过（不烧兜底请求）
-        if (!result.response && result.allEmpty && !speculative) {
-            const tabResp = await tryVideoTabFallback(vid, device, execRequestJson, deadline, internalSignal);
-            if (tabResp) {
-                // ByteVC2 专属兜底重取（参考 ac3a1e2e / v0.16.13）：tab 模型仅含 ByteVC2 时，
-                // 同身份对备用域名重取一次移动端模型；成功则替代，失败沿用 tab 模型
-                //（桌面端仍可 ffmpeg 转码 ByteVC2，不因重取失败而失去兜底）
-                let finalResp = tabResp;
-                const tabEntry = tabResp.data?.[vid];
-                if (isBytevc2OnlyModel(tabEntry)) {
-                    const altResp = await retryMultiModelAlternateHost(vid, payload, device, execRequestJson, deadline, internalSignal);
-                    if (altResp) finalResp = altResp;
-                }
-                cacheResponseEntries(finalResp);
-                result = { response: finalResp, allEmpty: false };
-            }
         }
         if (!result.response && result.allEmpty && !speculative && typeof getPlaybackDevice.fallbackToDefault === 'function'
             && DEFAULT_VERIFIED_DEVICE && device?.device_id !== DEFAULT_VERIFIED_DEVICE.device_id) {
@@ -498,9 +362,8 @@ async function resolveUpstreamEntry(vid, refresh, callerSignal, { speculative = 
 }
 
 /**
- * 后台预取分集（speculative 模式）：主集解析成功后对随行 nextVid(s) 逐集补取进 entryCache
- *（单集扁平协议下批量 payload 已不可用，替代原「批量请求顺带返回」的预取方式）。
- * 只用当前设备打通道阶梯，不触发 video_tab 兜底与设备恢复/注册阶梯，失败静默。
+ * 后台预取分集（speculative 模式）：主集解析成功后对随行 nextVid(s) 逐集补取进 entryCache。
+ * 只用当前设备打通道阶梯，不触发设备恢复/注册阶梯，失败静默。
  * @param {string[]} vids - 待预取的分集编号列表
  * @param {AbortSignal} [signal] - 中止信号
  * @returns {void}
