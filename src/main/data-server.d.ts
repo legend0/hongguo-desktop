@@ -155,10 +155,10 @@ declare module '@hongguo/server' {
       setToken(raw: string): { token: string; savedAt: number };
       clearToken(): void;
     };
-    /** 验证码自动登录（passport 域）：发码 + 验证码换登录态（token 写入 loginState） */
+    /** 手机号+验证码登录（N3urda PhoneLogin.kt 协议）：发码 + 验证码换登录态（凭据经账号服务落盘） */
     login: {
-      sendSmsCode(mobile: string): Promise<{ mobile: string; mobileTicket: string }>;
-      loginWithCode(mobile: string, code: string, mobileTicket?: string): Promise<{ token: string; savedAt: number; endpoint: string; steps?: unknown[] }>;
+      sendSmsCode(number: string, countryCode?: string): Promise<{ mobile: string; maskedMobile: string; retrySec: number }>;
+      loginWithCode(number: string, code: string, ticket?: string, countryCode?: string): Promise<{ savedAt: number; user?: { user_id: string; name: string; avatar?: string } | null; notice: string }>;
     };
     /** 账号服务（官网扫码登录 + 账号域云同步，native/account.js）：snake_case 原始结构 */
     account: {
@@ -166,6 +166,8 @@ declare module '@hongguo/server' {
       startLogin(): Promise<{ success: boolean; token?: string; qrcode?: string; expire_at?: number; expires_sec?: number; notice: string }>;
       /** 轮询扫码状态（check_qrconnect → redirect 落 Cookie；status: pending/confirmed/expired，scanned 表已扫） */
       pollLogin(token: string): Promise<{ success: boolean; status: string; scanned?: boolean; user?: Record<string, unknown>; notice: string }>;
+      /** 手机验证码登录落凭据：吸收验证码链路下发的 Cookie（jar 持久化 + login-state 同步 + 尽力拉资料） */
+      applyPhoneLogin(setCookies: string[] | string): Promise<{ success: boolean; user?: Record<string, unknown>; notice: string }>;
       /** 退出登录：清除账号凭据（login-state 仅当与账号 Cookie 一致时才清除） */
       logout(): Promise<{ success: boolean; notice: string }>;
       /** 登录状态概览（同步方法） */

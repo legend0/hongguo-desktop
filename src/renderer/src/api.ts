@@ -1,5 +1,6 @@
 import type {
   AccountStatus,
+  AccountUser,
   ActorCard,
   ActorDetail,
   ActorWorksPage,
@@ -171,12 +172,12 @@ export const api = {
   setAuthToken: (raw: string): Promise<{ token: string; savedAt: number }> => hg.setAuthToken(raw),
   clearAuthToken: (): Promise<boolean> => hg.clearAuthToken(),
 
-  /** 验证码自动登录：发送验证码（回 mobile_ticket，供登录提交携带） */
-  sendLoginCode: (mobile: string): Promise<{ mobile: string; mobileTicket: string }> =>
-    hg.sendLoginCode(mobile),
-  /** 验证码换登录态：成功后 token 已在主进程持久化，返回保存后的登录态 */
-  submitLoginCode: (mobile: string, code: string, ticket?: string): Promise<{ token: string; savedAt: number; endpoint: string }> =>
-    hg.submitLoginCode(mobile, code, ticket),
+  /** 手机号+验证码登录：发送验证码（回平台格式手机号/打码回显/重发倒计时秒数） */
+  sendLoginCode: (mobile: string, countryCode?: string): Promise<{ mobile: string; maskedMobile: string; retrySec: number }> =>
+    hg.sendLoginCode(mobile, countryCode),
+  /** 验证码换登录态：成功后凭据已在主进程落盘（账号 Cookie + login-state 同步），返回账号资料 */
+  submitLoginCode: (mobile: string, code: string, ticket?: string, countryCode?: string): Promise<{ savedAt: number; user: AccountUser | null }> =>
+    hg.submitLoginCode(mobile, code, ticket, countryCode),
 
   // ===== 账号（官网扫码登录 + 云同步） =====
 
@@ -300,8 +301,8 @@ declare global {
       getAuthState(): Promise<{ token: string; savedAt: number } | null>;
       setAuthToken(raw: string): Promise<{ token: string; savedAt: number }>;
       clearAuthToken(): Promise<boolean>;
-      sendLoginCode(mobile: string): Promise<{ mobile: string; mobileTicket: string }>;
-      submitLoginCode(mobile: string, code: string, ticket?: string): Promise<{ token: string; savedAt: number; endpoint: string }>;
+      sendLoginCode(mobile: string, countryCode?: string): Promise<{ mobile: string; maskedMobile: string; retrySec: number }>;
+      submitLoginCode(mobile: string, code: string, ticket?: string, countryCode?: string): Promise<{ savedAt: number; user: AccountUser | null }>;
       account: {
         status(): Promise<AccountStatus>;
         loginStart(): Promise<QrLoginSession>;

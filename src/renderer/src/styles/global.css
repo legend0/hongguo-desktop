@@ -1895,7 +1895,7 @@ textarea:focus-visible {
   font-size: 13px;
   padding: 10px 20px;
   border-radius: 20px;
-  z-index: 100;
+  z-index: 200; /* 高于登录弹窗遮罩（z 100）：弹窗打开时的操作反馈不被遮罩挡住（任务 115） */
   animation: toastUp 0.3s var(--ease) both;
   pointer-events: none;
 }
@@ -3681,7 +3681,7 @@ input[type='range'].hg-range:active::-webkit-slider-thumb {
   display: flex; align-items: center; justify-content: center;
 }
 .qr-modal {
-  position: relative; width: 320px; padding: 28px 24px 20px; text-align: center;
+  position: relative; width: 320px; padding: 48px 24px 20px; text-align: center;
   background: var(--bg-panel); border: 1px solid var(--divider);
   border-radius: var(--radius-hero);
   box-shadow: 0 24px 60px rgba(var(--shadow-rgb), 0.6);
@@ -3725,6 +3725,72 @@ input[type='range'].hg-range:active::-webkit-slider-thumb {
 
 /* 过期遮罩：文案 + 刷新按钮 */
 .qr-mask-expired { flex-direction: column; gap: 10px; }
+
+/* 登录方式 tab（任务 112：扫码 / 手机号验证码，样式与弹窗整体一致） */
+.qr-tabs {
+  display: flex; justify-content: center; gap: 4px; margin: 0 0 16px;
+  padding: 3px; border-radius: 10px; background: var(--bg-field);
+}
+.qr-tab {
+  flex: 1; padding: 7px 0; border: none; border-radius: 8px;
+  background: transparent; color: var(--text-secondary); font-size: 13px;
+  cursor: pointer; transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+.qr-tab:hover { color: var(--text-primary); }
+.qr-tab.on { background: var(--bg-panel); color: var(--brand); font-weight: 600; }
+
+/* 手机号登录表单：区码 + 手机号 / 验证码 + 重发 / 登录 */
+.qr-phone { display: flex; flex-direction: column; gap: 12px; padding: 8px 4px 0; }
+.qr-phone-row { display: flex; gap: 8px; }
+/* 区码输入联想（任务 113/114）：触发框窄、候选面板加宽独立布局——
+   条目 = 地区名（左，溢出省略）+ 区号（右对齐 tabular 等宽）+ 选中 ✓ */
+.qr-cc-wrap { position: relative; flex: 0 0 84px; }
+.qr-cc {
+  width: 100%; height: 38px; padding: 0 6px;
+  border: 1px solid var(--divider); border-radius: 8px;
+  background: var(--bg-field); color: var(--text-primary); font-size: 12px;
+  outline: none; cursor: text; text-align: center;
+}
+.qr-cc:focus { border-color: var(--brand); }
+.qr-cc-list {
+  position: absolute; top: calc(100% + 4px); left: 0; width: 180px; z-index: 10;
+  max-height: 216px; overflow-y: auto; padding: 4px;
+  background: var(--bg-panel); border: 1px solid var(--divider); border-radius: 8px;
+  box-shadow: 0 12px 32px rgba(var(--shadow-rgb), 0.4);
+}
+.qr-cc-item {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  padding: 6px 8px; border: none; border-radius: 6px;
+  background: transparent; color: var(--text-primary); font-size: 12px;
+  cursor: pointer; text-align: left;
+  transition: background var(--dur-fast) ease;
+}
+.qr-cc-item:hover { background: var(--bg-hover); }
+.qr-cc-item.on { color: var(--brand); font-weight: 600; }
+.qr-cc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qr-cc-num {
+  flex-shrink: 0; min-width: 34px; text-align: right;
+  color: var(--text-secondary); font-variant-numeric: tabular-nums;
+}
+.qr-cc-item.on .qr-cc-num { color: var(--brand); }
+.qr-cc-check { flex-shrink: 0; color: var(--brand); }
+.qr-cc-empty { padding: 8px 6px; font-size: 11px; color: var(--text-tertiary); text-align: center; }
+.qr-input {
+  flex: 1; min-width: 0; height: 38px; padding: 0 10px;
+  border: 1px solid var(--divider); border-radius: 8px;
+  background: var(--bg-field); color: var(--text-primary); font-size: 13px;
+  outline: none; transition: border-color var(--dur-fast) ease;
+}
+.qr-input::placeholder { color: var(--text-tertiary); }
+.qr-input:focus { border-color: var(--brand); }
+.qr-send {
+  flex: 0 0 104px; height: 38px; padding: 0; font-size: 12px;
+  border-radius: 8px; white-space: nowrap;
+  justify-content: center; text-align: center;
+}
+.qr-send:disabled { opacity: 0.5; cursor: default; }
+.qr-submit { height: 40px; border-radius: 8px; font-size: 14px; margin-top: 4px; justify-content: center; text-align: center; }
+.qr-submit:disabled { opacity: 0.6; cursor: default; }
 
 /* 正文内可点击外链（shell.openExternal 系统浏览器打开） */
 .ext-link { color: var(--brand); cursor: pointer; user-select: none; transition: opacity var(--dur-fast) ease; }

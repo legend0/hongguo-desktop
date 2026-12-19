@@ -33,10 +33,11 @@ const api = {
   getAuthState: () => ipcRenderer.invoke('net:auth-get'),
   setAuthToken: (raw: string) => ipcRenderer.invoke('net:auth-set', raw),
   clearAuthToken: () => ipcRenderer.invoke('net:auth-clear'),
-  /** 验证码自动登录：发送验证码（回 mobile_ticket）/ 验证码换登录态（token 写入 login-state） */
-  sendLoginCode: (mobile: string) => ipcRenderer.invoke('net:login-send-code', mobile),
-  submitLoginCode: (mobile: string, code: string, ticket?: string) =>
-    ipcRenderer.invoke('net:login-submit', mobile, code, ticket),
+  /** 手机号+验证码登录：发送验证码（回平台格式手机号/打码回显/倒计时秒数）/ 验证码换登录态（凭据经账号服务落盘） */
+  sendLoginCode: (mobile: string, countryCode?: string) =>
+    ipcRenderer.invoke('net:login-send-code', mobile, countryCode),
+  submitLoginCode: (mobile: string, code: string, ticket?: string, countryCode?: string) =>
+    ipcRenderer.invoke('net:login-submit', mobile, code, ticket, countryCode),
 
   /** 账号（官网扫码登录 + 账号域云同步）：登录态写 login-state，凭据在主进程持久化 */
   account: {

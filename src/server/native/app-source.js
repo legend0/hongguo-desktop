@@ -303,55 +303,80 @@ function signedMetadataRequest(apiPath, values = {}, payload = null) {
     return { url, headers, body };
 }
 
-// passport 登录域（验证码登录）：对照 HGTV login-lab（tools/login-lab/hgclient.py）对
-// aid=8662 的实测口径 —— host 固定 is.snssdk.com，设备公共参数取 7.2.2 档，业务参数里的
-// version_code=73932 仅覆盖 version_code 一键；query 携带设备公共参数 + ts/_rticket，
-// form 形态时业务参数编入 body（GET 形态业务参数并入 query）。
-const PASSPORT_HOST = 'https://is.snssdk.com';
+// passport 登录域（手机号+验证码登录）：协议直译 N3urda/hongguoTV PhoneLogin.kt
+// （charlie901208/HGTV feat/phone-login，GPL-3.0-only，含 login-lab 实测结论）：
+//   - 域名固定 security.snssdk.com —— is.snssdk.com 上短信登录会被风控判 2046；
+//   - 官方 App 短信登录不注册新设备：直接用设备表固定 device_id/iid（实测新注册
+//     设备 + query 携带 device_id 会被判 2046）；且 passport 请求 query 里去掉
+//     device_id/iid（设备靠 Cookie 识别，带着发会被判异常设备），签名内部仍用
+//     完整设备表；
+//   - 版本档 73932/7.3.9.32（官方 App 7.3.9.32 口径，覆盖设备表原始 71332）。
+const PASSPORT_HOST = 'https://security.snssdk.com';
+/** 登录域固定设备表（N3urda VendorConstants.device 真机身份，73932 覆盖已并入） */
+const PASSPORT_DEVICE = {
+    iid: '1905892595382586', device_id: '1905892595378490', ac: 'wifi', channel: 'update_64',
+    aid: '8662', app_name: 'novelread', version_code: '73932', version_name: '7.3.9.32',
+    device_platform: 'android', os: 'android', ssmix: 'a', device_type: '25053RT47C',
+    device_brand: 'Redmi', language: 'zh', os_api: '36', os_version: '16',
+    manifest_version_code: '73932', resolution: '1280*2772', dpi: '520',
+    update_version_code: '73932', host_abi: 'arm64-v8a', dragon_device_type: 'phone',
+    pv_player: '73932', compliance_status: '0', need_personal_recommend: '1',
+    player_so_load: '1', is_android_pad_screen: '0',
+};
+/** 登录域 UA（与 N3urda VendorConstants APP_UA/VIDEO_UA 逐字一致；GET 无 body 用 APP_UA，POST 带 body 用 VIDEO_UA） */
+const PASSPORT_APP_UA = 'com.phoenix.read/72232 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)';
+const PASSPORT_VIDEO_UA = 'com.phoenix.read/71332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)';
+/** medusa 设备信封的机型档案（与固定设备表一致；deviceProto 仅消费 osVersion/model/brand/company） */
+const PASSPORT_PROFILE = { osVersion: '16', model: '25053RT47C', brand: 'Redmi', company: 'Redmi' };
+/** 登录域接口白名单：发码 + sms_login 三连 + validate_code 兜底，白名单外一律拒绝签名 */
+const PASSPORT_PATH_RE = /^\/passport\/mobile\/(send_code\/v1|sms_login|sms_login_only|sms_login_continue|validate_code\/v1)\/$/;
 /**
- * 构造 passport 域签名请求（验证码发送/验证码登录，五头齐全）。
- * @param {string} apiPath - passport 接口路径（如 /passport/mobile/send_code/v1/）
- * @param {Object} params - 业务参数（对象，键值均为字符串；form 形态编入 body，GET 形态并入 query）
- * @param {{device_id?: string, iid?: string, cdid?: string, profile?: object}|null} identity - 设备身份（优先已注册播放设备）
- * @param {boolean} [form=false] - true 时以 POST + application/x-www-form-urlencoded 发送
+ * 构造 passport 登录域签名请求（发码/验码，五头齐全；签名机器与账号/搜索域共用）。
+ * @param {string} apiPath - passport 接口路径（必须命中 PASSPORT_PATH_RE 白名单）
+ * @param {Object<string,string>} params - 业务参数（键值均为字符串；GET 形态并入 query，form 形态编入 body）
+ * @param {{form?: boolean}} [options] - form=true 时以 POST + application/x-www-form-urlencoded 发送
  * @returns {{method: string, url: string, headers: Object<string,string>, body: Buffer|null}} 签名后请求
- * @throws {Error} 设备身份缺失或 128 次签名分支试探未命中时抛出
+ * @throws {Error} 接口不在白名单或 128 次签名分支试探未命中时抛出
  */
-function signedPassportRequest(apiPath, params, identity, form = false) {
-    // 白名单式路径校验：仅放行验证码登录相关 passport 接口
-    if (!/^\/passport\/mobile\/(send_code|validate_code|login(?:\/v1|\/v2)?|login_or_register|register|combine_login)\/?$/.test(apiPath)) {
+function signedPassportRequest(apiPath, params, { form = false } = {}) {
+    if (!PASSPORT_PATH_RE.test(apiPath)) {
         throw Object.assign(new Error('不支持的登录接口路径'), { code: 'LOGIN_PATH' });
     }
-    const { profile: _omitProfile, ...ids } = identity || {};
-    if (!/^\d{1,30}$/.test(String(ids.device_id ?? '')) || !/^\d{1,30}$/.test(String(ids.iid ?? ''))) {
-        throw Object.assign(new Error('登录设备身份无效'), { code: 'LOGIN_DEVICE' });
+    // query 去掉 device_id/iid（官方 App 口径：设备靠 Cookie 识别）；签名内部仍用完整设备表
+    const queryDevice = {};
+    for (const [key, value] of Object.entries(PASSPORT_DEVICE)) {
+        if (key !== 'device_id' && key !== 'iid') queryDevice[key] = value;
     }
-    const profile = ids.profile || DEFAULT_PROFILE;
-    const device = { ...DEVICE, version_code: '72232', version_name: '7.2.2.32', manifest_version_code: '72232',
-        update_version_code: '72232', pv_player: '72232', ...deviceQuery(profile),
-        iid: ids.iid, device_id: ids.device_id, uuid: ids.device_id, openudid: '0123456789abcdef' };
-    const body = form ? Buffer.from(new URLSearchParams(params).toString(), 'utf8') : null;
+    // form 请求体与 Signer.encode 同口径（空格 → %20），x-ss-stub 按实发字节计算
+    const body = form ? Buffer.from(pythonUrlEncode(params), 'utf8') : null;
     const khronos = Math.floor(Date.now() / 1000), ticketBase = Date.now();
     let query = '', url = '', requestTicket = ticketBase;
     for (let n = 0; n < 128; n += 1) {
         requestTicket = ticketBase + n;
-        query = pythonUrlEncode(form ? { ...device, ts: String(khronos), _rticket: String(requestTicket) }
-            : { ...device, ...params, ts: String(khronos), _rticket: String(requestTicket) });
+        query = pythonUrlEncode(form ? { ...queryDevice, ts: String(khronos), _rticket: String(requestTicket) }
+            : { ...queryDevice, ...params, ts: String(khronos), _rticket: String(requestTicket) });
         url = `${PASSPORT_HOST}${apiPath}?${query}`;
         if (branchOf(url, body, khronos) === 0) break;
         if (n === 127) throw new Error('无法生成登录请求签名');
     }
     const headers = {
-        'User-Agent': buildUa(profile, '72232'), Accept: 'application/json; charset=utf-8,application/x-protobuf',
+        'User-Agent': body ? PASSPORT_VIDEO_UA : PASSPORT_APP_UA,
+        Accept: 'application/json; charset=utf-8,application/x-protobuf',
         'x-ss-req-ticket': String(requestTicket), 'x-tt-request-tag': 't=0;n=0', 'sdk-version': '2',
         'passport-sdk-version': '50561', 'x-xs-from-web': '0', 'x-khronos': String(khronos),
         'x-ladon': be32(khronos).toString('base64'), 'x-argus': le32(khronos).toString('base64'),
         'x-gorgon': xGorgon(query, body, khronos, Math.floor(Math.random() * 65536)),
         'x-helios': helios(khronos),
-        'x-medusa': buildMedusa(url, body, khronos, { ...device, profile }),
+        'x-medusa': buildMedusa(url, body, khronos, { ...PASSPORT_DEVICE, profile: PASSPORT_PROFILE }),
         'x-tt-dt': '',
     };
-    if (body) { headers['Content-Type'] = 'application/x-www-form-urlencoded'; headers['x-ss-stub'] = md5(body); }
+    if (body) {
+        // form 形态实发 urlencoded（Signer.sign 标头为 JSON，由 okhttp 按 body 实际类型覆盖的口径）；
+        // x-vc-bdturing-sdk-version 与大写 x-ss-stub 对照 Signer.sign 带 body 分支
+        headers['Content-Type'] = 'application/x-www-form-urlencoded';
+        headers['x-vc-bdturing-sdk-version'] = '3.7.2.cn';
+        headers['x-ss-stub'] = md5(body);
+    }
     return { method: form ? 'POST' : 'GET', url, headers, body };
 }
 

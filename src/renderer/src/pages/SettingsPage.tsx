@@ -127,26 +127,23 @@ export function SettingsPage() {
       .finally(() => setAuthBusy(false));
   };
 
-  /** 发送登录验证码（成功保存 mobile_ticket 供提交登录时携带） */
+  /** 发送登录验证码（任务 112 起为 PhoneLogin.kt 协议；mobile_ticket 由服务端会话持有，无需回传） */
   const sendCode = () => {
     if (codeBusy) return;
     setCodeBusy(true);
     api.sendLoginCode(phone)
-      .then((r) => {
-        setSmsTicket(r.mobileTicket);
-        toast('验证码已发送，请查收短信');
-      })
+      .then(() => toast('验证码已发送，请查收短信'))
       .catch((e) => toast(String((e as Error)?.message ?? e)))
       .finally(() => setCodeBusy(false));
   };
 
-  /** 验证码换登录态（token 由主进程持久化，成功后刷新状态并清空输入） */
+  /** 验证码换登录态（凭据由主进程落盘并同步 login-state，成功后刷新账号态并清空输入） */
   const submitCode = () => {
     if (loginBusy) return;
     setLoginBusy(true);
     api.submitLoginCode(phone, smsCode, smsTicket)
-      .then((r) => {
-        setAuthState({ token: r.token, savedAt: r.savedAt });
+      .then(() => refreshAccountStatus())
+      .then(() => {
         setPhone('');
         setSmsCode('');
         setSmsTicket('');
@@ -275,14 +272,14 @@ export function SettingsPage() {
                     <span className="acct-card-avatar"><IconUser size={20} /></span>
                     <span className="acct-card-meta">
                       <span className="acct-card-name">未登录</span>
-                      <span className="hint">扫码登录红果账号，播放进度可在多设备间同步</span>
+                      <span className="hint">登录红果账号，播放进度可在多设备间同步</span>
                     </span>
                   </div>
                   <button
                     className="btn-primary"
                     onClick={() => accountStore.setState({ loginModalOpen: true })}
                   >
-                    扫码登录
+                    登录
                   </button>
                 </div>
               )}

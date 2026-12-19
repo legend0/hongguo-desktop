@@ -310,7 +310,7 @@ async function defaultIdentityProvider() {
  * @param {Function} [options.webTransport] - 官网 HTTP 传输（默认 axios）
  * @param {Function} [options.apiTransport] - App 接口 HTTP 传输（默认 axios）
  * @param {Function} [options.identityProvider] - 设备身份来源（默认播放设备）
- * @returns {Object} 账号服务（startLogin/pollLogin/logout/status/profile/history/
+ * @returns {Object} 账号服务（startLogin/pollLogin/applyPhoneLogin/logout/status/profile/history/
  *   favorites/reportProgress/loggedIn 及测试辅助导出）
  */
 function createAccountService(options = {}) {
@@ -588,6 +588,39 @@ function createAccountService(options = {}) {
             logger.warn('Account', `扫码登录轮询失败: ${safeMessage(error)}`);
             return fail('登录确认失败，请刷新二维码后重试');
         }
+    }
+
+    // ── 手机验证码登录（native/login 验证码链路成功后调用） ──
+    /**
+     * 吸收验证码登录（passport Android 域）下发的 Cookie 并落凭据：与扫码登录同一
+     * 凭据链路（jar 快照持久化 + login-state 同步），随后尽力拉取账号资料展示用户名
+     * （资料获取失败不阻塞登录成功判定，Cookie 已到手即算成功）。
+     * @param {string[]|string} setCookies - 验证码链路各次响应累积的 Cookie 行（k=v 即可）
+     * @returns {Promise<{success: boolean, user?: {user_id: string, name: string, avatar: string}, notice: string}>} 落凭据结果；失败时 success:false + 中文 notice
+     */
+    async function applyPhoneLogin(setCookies) {
+        restore();
+        jar.absorb(setCookies);
+        if (!jar.hasSession()) {
+            // 未拿到会话：回滚本次吸收，避免失败流程的 Cookie 污染登录态判定
+            jar.restore(credentials?.cookies || {});
+            return fail('登录未完成：平台未下发登录凭据');
+        }
+        let user = { user_id: '', name: '', avatar: '' };
+        try {
+            const info = await profile();
+            if (info?.success && info.user) {
+                user = { user_id: str(info.user.user_id), name: str(info.user.name), avatar: str(info.user.avatar) };
+            }
+        } catch (error) {
+            logger.warn('Account', `验证码登录资料获取失败（凭据已保存）: ${safeMessage(error)}`);
+        }
+        credentials = { cookies: jar.snapshot(), user, expires_at: jar.sessionExpiresAt(), saved_at: now() };
+        persist();
+        // 验证码成功：整段 Cookie 同步写入 login-state，播放链路自动携带
+        syncLoginState(true);
+        logger.info('Account', `验证码登录成功: user_id=${user.user_id || '(未知)'}`);
+        return { success: true, user, notice: '' };
     }
 
     /**
@@ -887,7 +920,7 @@ function createAccountService(options = {}) {
     }
 
     return {
-        startLogin, pollLogin, logout, status, profile,
+        startLogin, pollLogin, logout, status, profile, applyPhoneLogin,
         history, favorites, setFavorite, reportProgress,
         loggedIn,
         // 测试与复用需要的内部件

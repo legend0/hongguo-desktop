@@ -542,19 +542,25 @@ export function registerIpc(): void {
     hg.loginState.clearToken();
     return true;
   }));
-  // 验证码自动登录：发码（回 mobile_ticket）+ 验证码换登录态（token 写入 login-state）
-  ipcMain.handle('net:login-send-code', userFacing(async (_e, mobile: string) => {
-    // 手机号：可选 + 前缀 + 4~20 位数字（任务 87）
+  // 验证码自动登录（手机号+验证码，N3urda PhoneLogin.kt 协议）：发码 / 验证码换登录态
+  // （凭据经账号服务落盘：账号 jar 持久化 + login-state 同步），此处把 server 层
+  // snake_case 返回适配为渲染层 camelCase 契约
+  ipcMain.handle('net:login-send-code', userFacing(async (_e, mobile: string, countryCode?: string) => {
+    // 手机号：可选 + 前缀 + 4~20 位数字（任务 87）；区号：1~3 位数字
     assertStr(mobile, 'mobile', 20, /^\+?\d{4,20}$/);
-    return hg.login.sendSmsCode(mobile);
+    assertOptional(countryCode, 'countryCode', 3, /^\d{1,3}$/);
+    const r = await hg.login.sendSmsCode(mobile, countryCode ?? '86');
+    return { mobile: r.mobile, maskedMobile: r.maskedMobile, retrySec: r.retrySec };
   }));
-  ipcMain.handle('net:login-submit', userFacing(async (_e, mobile: string, code: string, ticket?: string) => {
+  ipcMain.handle('net:login-submit', userFacing(async (_e, mobile: string, code: string, ticket?: string, countryCode?: string) => {
     assertStr(mobile, 'mobile', 20, /^\+?\d{4,20}$/);
     // 验证码：4~16 位数字或字母组合（任务 87）
     assertStr(code, 'code', 16, /^[A-Za-z0-9]{4,16}$/);
     // mobile_ticket：上游回传的长串，4096 上限（任务 87）
     assertOptional(ticket, 'ticket', 4096);
-    return hg.login.loginWithCode(mobile, code, ticket ?? '');
+    assertOptional(countryCode, 'countryCode', 3, /^\d{1,3}$/);
+    const r = await hg.login.loginWithCode(mobile, code, ticket ?? '', countryCode ?? '86');
+    return { savedAt: r.savedAt, user: r.user ? acctUser(r.user) : null };
   }));
   // ===== 账号（官网扫码登录 + 账号域云同步）：凭据在 account_session 持久化，
   // 扫码成功后 Cookie 同步写入 login-state（播放链路自动携带）。
