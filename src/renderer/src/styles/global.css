@@ -2550,6 +2550,26 @@ textarea:focus-visible {
   color: var(--brand);
   font-weight: 600;
 }
+/* 更新内容摘要（任务 116）：弹窗内限高滚动，左对齐保持列表可读；
+   长词/URL 强制断行 + min-width:0 防止把弹窗横向撑破，max-height 防无限纵向撑大 */
+.up-notes {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-field);
+  border: 1px solid var(--divider);
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-secondary);
+  white-space: pre-line;
+  max-height: 148px;
+  overflow-y: auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 .up-actions {
   margin-top: 18px;
   display: flex;

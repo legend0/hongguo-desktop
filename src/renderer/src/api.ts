@@ -78,6 +78,8 @@ export interface UpdaterState {
   supported: boolean;
   /** 本轮检查是否用户手动触发（自动检查静默，仅手动检查结果才提示） */
   manual: boolean;
+  /** 更新内容摘要（available 阶段有效；latest.yml 无该字段时主进程异步补拉 release 正文，失败为空串） */
+  releaseNotes: string;
 }
 
 /**

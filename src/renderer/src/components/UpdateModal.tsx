@@ -88,6 +88,10 @@ export function UpdateModal() {
           <p className="cc-desc">
             黑果短剧 <b className="up-version">v{state.version}</b> 已发布，是否立即升级？
           </p>
+          {/* 更新内容摘要（任务 116）：主进程补拉的 release 正文，限高滚动，无内容不占位 */}
+          {state.releaseNotes ? (
+            <div className="up-notes" aria-label="更新内容">{state.releaseNotes}</div>
+          ) : null}
           <div className="up-actions">
             <button className="up-btn primary" onClick={startDownload} disabled={starting}>
               {starting ? '正在准备下载…' : '立即升级'}

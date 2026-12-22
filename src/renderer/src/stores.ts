@@ -181,12 +181,15 @@ void hydrateStores();
 wirePersistence();
 wireProgressReport();
 wireFavoritesReport();
-// 账号状态水合（登录态在主进程持久化，这里只刷新展示资料）
-void refreshAccountStatus();
+// 账号状态水合（登录态在主进程持久化，这里只刷新展示资料）；已登录则自动拉一次云端
+// （任务 113 迭代：手机 App 看过的进度回桌面自动出现，无需手动「立即同步」）
+void refreshAccountStatus().then(() => autoPullCloudIfLoggedIn());
 
-// 播放器独立窗口写的历史/收藏：主窗口重新聚焦时从磁盘水合，保持两边一致
+// 播放器独立窗口写的历史/收藏：主窗口重新聚焦时从磁盘水合，保持两边一致；
+// 同时节流拉取云端（多端进度回流，与磁盘水合对称）
 window.addEventListener('focus', () => {
   void hydrateStores();
+  autoPullCloudIfLoggedIn();
 });
 
 // ===== 账号（官网扫码登录 + 云同步） =====
@@ -366,6 +369,24 @@ export async function pullCloudAll(): Promise<{ history: number; favorites: numb
     history: h.status === 'fulfilled' ? h.value : 0,
     favorites: f.status === 'fulfilled' ? f.value : 0,
   };
+}
+
+// ── 启动/聚焦自动云同步（任务 113 迭代） ──
+/** 自动拉取最小间隔：10 分钟内重复聚焦不重复请求云端 */
+const AUTO_PULL_MIN_INTERVAL_MS = 10 * 60 * 1000;
+let lastAutoPullAt = 0;
+
+/**
+ * 已登录时自动拉取云端进度/收藏（节流 + 静默失败）：启动水合与窗口聚焦时调用，
+ * 让手机 App 等其它端写入的进度自动回流本地；未登录/冷却中直接跳过。
+ * @returns {void}
+ */
+function autoPullCloudIfLoggedIn(): void {
+  if (accountStore.getState().status !== 'loggedIn') return;
+  const now = Date.now();
+  if (now - lastAutoPullAt < AUTO_PULL_MIN_INTERVAL_MS) return;
+  lastAutoPullAt = now;
+  void pullCloudAll().catch(() => {});
 }
 
 /** 收藏上报防抖（与进度上报同模式，批量合并 3s 内的增删） */
