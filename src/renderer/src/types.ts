@@ -98,9 +98,25 @@ export interface CategorySub {
   label: string;
 }
 
+/** 筛选面板单个选项（id = 服务端 selector_item_id，原样回传协议） */
+export interface CategoryOption {
+  id: string;
+  label: string;
+}
+
+/** 筛选面板维度组（selector_rows 动态下发；type = select_items 键） */
+export interface CategoryFilterGroup {
+  type: string;
+  options: CategoryOption[];
+  /** 服务端标记的当前选中项（无用户操作时的高亮基准） */
+  selected?: string | null;
+}
+
 export interface CategoryPageResult {
   items: DramaCard[];
   subs: CategorySub[];
+  /** 全维度筛选面板（首页响应下发；翻页沿用会话内缓存） */
+  filterGroups?: CategoryFilterGroup[];
   hasMore?: boolean;
 }
 

@@ -55,8 +55,10 @@ function RootLayout() {
       const hit = prev.get(activeKey);
       const next = new Map(prev);
       if (hit) {
-        // 命中：仅刷新活跃时间（location 引用不变，缓存层组件不会重挂载）
-        next.set(activeKey, { loc: hit.loc, at: Date.now() });
+        // 命中：刷新活跃时间；激活层的快照跟随真实地址——同页 query 导航
+        // （分类页筛选）不会生成新缓存键，若不更新快照，该层 Routes/缓存页
+        // 将永远读不到新 query（useCacheLocation 是激活层的读取源）
+        next.set(activeKey, { loc: location, at: Date.now() });
         return next;
       }
       if (prev.size >= CACHE_MAX) {
@@ -131,7 +133,7 @@ function RootLayout() {
           {/* 缓存层：每个首次访问的缓存路由常驻一份 Routes（location 固定为快照），
               非当前层 display:none 隐藏——DOM/状态/滚动保留，不重新请求 */}
           {[...cacheMap.entries()].map(([key, entry]) => (
-            <CacheLayer key={key} active={key === activeKey}>
+            <CacheLayer key={key} active={key === activeKey} location={entry.loc}>
               <Routes location={entry.loc}>
                 <Route path="/" element={<HomePage />} />
                 <Route path="/category/:main" element={<CategoryPage />} />

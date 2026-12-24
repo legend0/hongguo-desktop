@@ -56,15 +56,18 @@ export function createPlayerWindow(seriesId: string, itemId: string): void {
   });
 
   // ===== 控制台调试模式（与主窗口一致）：F12 / Ctrl+Shift+I 开关 DevTools =====
-  playerWin.webContents.on('before-input-event', (_e, input) => {
-    if (input.type !== 'keyDown') return;
-    const isF12 = input.key === 'F12';
-    const isCtrlShiftI =
-      input.control && input.shift && (input.key === 'I' || input.key === 'i');
-    if (isF12 || isCtrlShiftI) {
-      playerWin?.webContents.toggleDevTools();
-    }
-  });
+  // 仅开发模式 / HONGGUO_DEVTOOLS=1 注册快捷键；正式包不移除监听则用户可随时打开 DevTools
+  if (process.env['ELECTRON_RENDERER_URL'] || process.env['HONGGUO_DEVTOOLS'] === '1') {
+    playerWin.webContents.on('before-input-event', (_e, input) => {
+      if (input.type !== 'keyDown') return;
+      const isF12 = input.key === 'F12';
+      const isCtrlShiftI =
+        input.control && input.shift && (input.key === 'I' || input.key === 'i');
+      if (isF12 || isCtrlShiftI) {
+        playerWin?.webContents.toggleDevTools();
+      }
+    });
+  }
 
   const hash = itemId ? `#/player/${seriesId}/${itemId}` : `#/player/${seriesId}`;
   const devUrl = process.env['ELECTRON_RENDERER_URL'];

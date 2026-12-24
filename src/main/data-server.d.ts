@@ -23,6 +23,8 @@ declare module '@hongguo/server' {
     total?: number;
     hasMore?: boolean;
     genres?: { slug: string; label: string }[];
+    /** 全维度筛选面板（selector_rows 动态下发；未知 type 已在协议层丢弃） */
+    filterGroups?: { type: string; options: { id: string; label: string }[]; selected?: string | null }[];
     error?: string;
   }
 
@@ -131,7 +133,7 @@ declare module '@hongguo/server' {
   export interface DataServer {
     dramaService: {
       search(keyword: string, page?: number): Promise<{ results?: RawCard[]; total?: number; hasMore?: boolean; error?: string; channel?: 'web' | 'app' }>;
-      catalog(options?: { page?: number; category?: string; genre?: string }): Promise<CatalogResult>;
+      catalog(options?: { page?: number; category?: string; genre?: string; filters?: Record<string, string> }): Promise<CatalogResult>;
       getSeriesDetail(seriesId: string): Promise<RawDetail>;
       getWebDetailExtras(seriesId: string): Promise<RawWebDetailExtras>;
       searchSuggest(keyword: string): Promise<RawSuggestion[]>;

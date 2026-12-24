@@ -121,9 +121,15 @@ const KEY = {
   searchHistory: 'searchHistory',
 } as const;
 
+/** 启动/focus 水合期间置 true：水合 setState 不是本地观看行为，抑制进度/收藏误上报
+ *  （与 cloudPulling 同模式；微任务结束后解除）。修复：启动时最近一条播放记录的时间
+ *  被上报改成"启动时刻"，导致其永远置顶、盖过其他端更晚的真实记录。 */
+let hydrating = false;
+
 /** 启动时从磁盘水合；window focus 也会重水合（播放器窗口写入的主窗口同步） */
 export async function hydrateStores(): Promise<void> {
   try {
+    hydrating = true;
     // 各 store 与内存当前值一致时跳过 setState（任务 87）：
     // 主窗口自身 focus 时磁盘值即自己刚写的，全量覆盖会触发订阅方的冗余回写
     // （storage.set 回写 + 云端进度/收藏上报防抖重排），且可能覆盖内存中尚未落盘的新变更
@@ -134,7 +140,10 @@ export async function hydrateStores(): Promise<void> {
 
     const history = await api.storage.get<HistoryEntry[]>(KEY.history);
     if (history && JSON.stringify(history) !== JSON.stringify(historyStore.getState().entries)) {
-      historyStore.setState({ entries: history });
+      // 显示排序（不改数据/合并规则）：按最后观看时间降序，修复旧版本云端同步反转过的遗留错序
+      historyStore.setState({
+        entries: [...history].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
+      });
     }
 
     const settings = await api.storage.get<Partial<Settings>>(KEY.settings);
@@ -148,6 +157,9 @@ export async function hydrateStores(): Promise<void> {
     }
   } catch (err) {
     console.error('[hongguo] 恢复本地数据失败', err);
+  } finally {
+    // 同步 setState 期间保持抑制，微任务结束后解除（与 cloudPulling 解除模式一致）
+    Promise.resolve().then(() => { hydrating = false; });
   }
 }
 
@@ -273,6 +285,13 @@ export async function pullCloudHistory(): Promise<number> {
       historyStore.getState().upsert(entry);
       merged++;
     }
+    // 排序修复（不改合并规则）：云端按最新在前返回，逐条头插会把顺序反转成最旧在前，
+    // 导致首页/播放记录页显示错序。合并后统一按最后观看时间降序（最新优先）。
+    historyStore.setState({
+      entries: [...historyStore.getState().entries].sort(
+        (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0),
+      ),
+    });
   } finally {
     // 微任务结束后解除抑制（upsert 同步触发订阅，此时上报已被抑制）
     Promise.resolve().then(() => { cloudPulling = false; });
@@ -284,6 +303,12 @@ export async function pullCloudHistory(): Promise<number> {
 /** 进度上报防抖（本地 5s 节流写历史，云端无需同频） */
 const REPORT_DEBOUNCE_MS = 8000;
 let reportTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** 上报基线 = 已（将要）上报的最新条 updatedAt。仅当最新条时间真正前进（=本地发生了
+ *  真实观看行为，saveProgress 的 updatedAt 恒为 now）才布防抖上报；水合/排序/云端合并
+ *  等 setState 不推进最大时间戳 → 不再触发"空上报"把最近一条的时间盖成上报时刻。
+ *  供 resetProgressReport（登出/重登）复位。 */
+let reportBaselineAt: number | null = null;
 
 /** 进度上报入参构造（缺 vid/序号的脏数据直接跳过） */
 function entryToReport(e: HistoryEntry): Parameters<typeof api.account.reportProgress>[0] | null {
@@ -304,6 +329,7 @@ export function resetProgressReport(): void {
   if (reportTimer) { clearTimeout(reportTimer); reportTimer = null; }
   if (favReportTimer) { clearTimeout(favReportTimer); favReportTimer = null; }
   cloudPulling = false;
+  reportBaselineAt = null; // 重登后由下一次回调重新建立基线
 }
 
 /**
@@ -314,7 +340,13 @@ function wireProgressReport(): void {
   historyStore.subscribe((s) => {
     const latest = s.entries[0];
     if (!latest) return;
-    if (cloudPulling) return;
+    // 基线推进判断先行（抑制期间也要推进基线：云端合并/水合载入的"别人的新记录"
+    // 不是本地观看行为，只登记不上报；否则解除抑制后的首次真实播放会被当基线吞掉）
+    const advanced = reportBaselineAt === null || latest.updatedAt > reportBaselineAt;
+    if (advanced) reportBaselineAt = latest.updatedAt;
+    // 水合/云端拉取期间的变更不是本地观看行为：不触发上报
+    if (cloudPulling || hydrating) return;
+    if (!advanced) return;
     if (reportTimer) clearTimeout(reportTimer);
     reportTimer = setTimeout(() => {
       reportTimer = null;
@@ -399,7 +431,8 @@ let favReportTimer: ReturnType<typeof setTimeout> | null = null;
  */
 function wireFavoritesReport(): void {
   favoritesStore.subscribe((s, prev) => {
-    if (cloudPulling) return;
+    // hydrating：focus 重水合会把播放器窗口写的收藏当"新增"重报一遍（prev 是水合前快照）
+    if (cloudPulling || hydrating) return;
     const added = Object.keys(s.items).filter((id) => !prev.items[id]);
     const removed = Object.keys(prev.items).filter((id) => !s.items[id]);
     if (added.length === 0 && removed.length === 0) return;

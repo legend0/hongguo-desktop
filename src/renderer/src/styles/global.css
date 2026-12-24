@@ -875,6 +875,9 @@ textarea:focus-visible {
   transition: color var(--dur-fast) ease, transform var(--dur-fast) var(--ease);
 }
 .section-head .more:hover { color: var(--brand); transform: translateX(2px); }
+/* 分类页标题旁统计：与标题拉开间距（工具区 margin-left:auto 会把它贴到 h2） */
+/* 「已加载 N 部」：位于右上工具区排序分段右侧，弱化为次要计数 */
+.section-head .cat-count { margin-left: 4px; font-size: 12px; color: var(--text-tertiary); white-space: nowrap; }
 
 /* 文字按钮（如「全部清空」） */
 .link-btn {
@@ -1548,6 +1551,191 @@ textarea:focus-visible {
   font-weight: 600;
 }
 
+/* ===== 分类页多维筛选（状态/上新/频道 下拉 + 排序分段 + 类型/背景/设定 裁切行） ===== */
+/* 右上工具区：三组下拉 + 排序分段（标题行右侧） */
+.cat-tools { margin-left: auto; display: flex; align-items: center; gap: 7px; }
+.cat-dd { position: relative; }
+.cat-dd-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  padding: 7px 12px;
+  border-radius: var(--radius-control);
+  border: none;
+  background: var(--bg-field);
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+.cat-dd-btn:hover { background: var(--bg-control-hover); color: var(--text-body); }
+.cat-dd-btn.set { background: rgba(255, 77, 109, 0.1); color: var(--brand); font-weight: 600; }
+.cat-dd-btn svg { flex: none; }
+.cat-dd-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  min-width: 132px;
+  background: var(--bg-panel);
+  border: 1px solid var(--divider);
+  border-radius: 10px;
+  padding: 8px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  animation: fadeUp 0.22s var(--ease) both;
+}
+.cat-dd-opt {
+  display: block;
+  width: 100%;
+  text-align: left;
+  font-size: 12px;
+  padding: 5px 10px;
+  margin: 2px 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-body);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cat-dd-opt:hover { background: var(--bg-hover); }
+.cat-dd-opt.on { background: rgba(255, 77, 109, 0.1); color: var(--brand); font-weight: 600; }
+.cat-seg {
+  display: flex;
+  background: var(--bg-field);
+  border-radius: var(--radius-control);
+  padding: 2px;
+}
+.cat-seg button {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  padding: 5px 13px;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cat-seg button.on { background: var(--bg-control-hover); color: var(--brand); font-weight: 600; }
+
+/* 重置筛选：右上工具区内（上新下拉左侧），任一激活时显示 */
+.cat-reset {
+  border: none;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 7px 4px;
+  white-space: nowrap;
+}
+.cat-reset:hover { color: var(--text-body); text-decoration: underline; }
+
+/* 类型/背景/设定维度行：单行裁切 + 更多悬浮层 */
+.cat-row { display: flex; align-items: center; gap: 6px; margin-bottom: 9px; min-height: 32px; position: relative; }
+.cat-gname { flex: none; font-size: 12px; color: var(--text-tertiary); width: 34px; }
+.cat-clip {
+  display: flex;
+  gap: 6px;
+  overflow: hidden;
+  flex: 1;
+  min-width: 0;
+  position: relative;
+}
+.cat-clip .chip { flex: none; white-space: nowrap; }
+.cat-more-wrap { flex: none; position: static; }
+.cat-more {
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px dashed var(--divider);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cat-more:hover, .cat-more.open { color: var(--text-body); border-style: solid; background: var(--bg-hover); }
+/* 选中项在「更多」层内：更多按钮同步高亮指示 */
+.cat-more.on {
+  color: var(--brand);
+  border-style: solid;
+  border-color: rgba(255, 77, 109, 0.35);
+  background: rgba(255, 77, 109, 0.1);
+  font-weight: 600;
+}
+/* 悬浮层只收纳本行未显示的项；锚定整行定位（宽 80%），右侧对齐防止溢出容器 */
+.cat-fly {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  width: 95%;
+  max-height: 280px;
+  overflow-y: auto;
+  background: var(--bg-panel);
+  border: 1px solid var(--divider);
+  border-radius: 10px;
+  padding: 10px 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  animation: fadeUp 0.22s var(--ease) both;
+}
+.cat-fly-opts { display: flex; flex-wrap: wrap; gap: 5px; }
+.cat-fly-opt {
+  font-size: 12px;
+  padding: 5px 11px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--divider);
+  background: transparent;
+  color: var(--text-body);
+  cursor: pointer;
+}
+.cat-fly-opt:hover { background: var(--bg-hover); }
+.cat-fly-opt.on {
+  background: rgba(255, 77, 109, 0.1);
+  color: var(--brand);
+  border-color: rgba(255, 77, 109, 0.35);
+  font-weight: 600;
+}
+
+/* 类型/背景/设定行移入滚动区（随列表滚动），滚出视口后顶部悬浮选中词指示条 */
+.cat-indicator-slot { position: sticky; top: 0; height: 0; z-index: 35; }
+.cat-indicator {
+  position: absolute;
+  /* list-body 有 10px 顶部内边距，上移补齐避免贴顶时露出透明滚动区 */
+  top: -10px;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px var(--page-x) 8px;
+  background: var(--bg-window);
+  border-bottom: 1px solid var(--divider);
+  box-shadow: 0 10px 14px -12px rgba(var(--shadow-rgb), 0.5);
+  animation: fadeUp 0.22s var(--ease) both;
+}
+.cat-ind-term {
+  font-size: 12px;
+  color: var(--text-body);
+  background: var(--bg-field);
+  padding: 3px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.cat-ind-dim { color: var(--text-tertiary); margin-right: 5px; }
+.cat-ind-close {
+  margin-left: auto;
+  flex: none;
+  border: none;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  display: inline-flex;
+  padding: 4px;
+  border-radius: 999px;
+}
+.cat-ind-close:hover { color: var(--text-body); background: var(--bg-hover); }
+
 /* ===== 详情页 ===== */
 .detail-head {
   display: flex;
@@ -1898,6 +2086,12 @@ textarea:focus-visible {
   z-index: 200; /* 高于登录弹窗遮罩（z 100）：弹窗打开时的操作反馈不被遮罩挡住（任务 115） */
   animation: toastUp 0.3s var(--ease) both;
   pointer-events: none;
+}
+
+/* 主窗口 toast 背景加深：0.36 在浅色列表上对比不足，视觉不明显；
+   播放窗口（.app-player 内，顶部深色视频画面）保持原透明度 */
+.app:not(.app-player) .toast {
+  background: rgba(var(--shadow-rgb), 0.78);
 }
 
 /* 播放器窗口 toast：顶部居中（任务 98；不遮挡底部控制栏） */

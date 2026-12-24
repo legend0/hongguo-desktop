@@ -37,6 +37,20 @@ const STATUS_SUFFIX_PATTERNS = [
   /(?:完结篇|完结版|大结局|终章|终篇|完结合集|完整版|合集)$/,
 ];
 
+/** 前缀季标模式（移植 zfdang #146）：括号包裹（【第2季】）与裸前缀（第二季/第2季）两层。
+ *  裸前缀带负向断言防误判（第一部队/第二季度财报 不是季标）。 */
+const PREFIX_SEASON_PATTERNS = [
+  /^[（(【\[［〔]\s*第\s*([0-9零一二两三四五六七八九十]+)\s*(?:季|部|期|辑)\s*[）)】\]］〕][\s:：·_—\-~～、之]*/,
+  /^\s*第\s*([0-9零一二两三四五六七八九十]+)\s*(?:季(?!度)|部(?![队长门落分署属下位件])|期(?![间末中初限望待刊货])|辑)[\s:：·_—\-~～、之]*/,
+];
+
+/** 中缀季标模式（移植 zfdang #146 Tier3）：括号包裹（（第2季））与裸中缀两层，
+ *  无锚点匹配标题中部季标；裸中缀同样带负向断言。 */
+const MID_SEASON_PATTERNS = [
+  /[（(【\[［〔]\s*第?\s*([0-9零一二两三四五六七八九十]+)\s*(?:季|部|期|辑)\s*[）)】\]］〕]/,
+  /第\s*([0-9零一二两三四五六七八九十]+)\s*(?:季(?!度)|部(?![队长门落分署属下位件])|期(?![间末中初限望待刊货])|辑)/,
+];
+
 /** 中文数字字符表 */
 const CHINESE_NUMS: Record<string, number> = {
   零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9,
@@ -106,6 +120,51 @@ export function parseSeasonInfo(rawTitle: string | undefined | null): SeasonInfo
         const baseTitle = rawBase.replace(/[\s:：·_—\-]+$/, '').trim() || rawBase;
         if (baseTitle) {
           return withSegments(baseTitle, num, true);
+        }
+      }
+    }
+  }
+  // ②b 前缀季标剥离（移植 zfdang #146）：《第二季燃春续昼》《第2季：燃春续昼》
+  // 《【第2季】燃春续昼》《第二季《燃春续昼》》——季标在标题开头（可带括号/冒号），
+  // 尾部季标层不覆盖。负向断言防误判：季(?!度)、部(?![队长门落分署属下位件])、
+  // 期(?![间末中初限望待刊货])（第一部队/第二季度财报 不是季标）；剥离后余部
+  // （剥整段书名号/括号包裹与首尾标点）≥2 字才成立。
+  for (const pattern of PREFIX_SEASON_PATTERNS) {
+    const match = stripped.match(pattern);
+    if (match) {
+      const num = parseChineseNumber(match[1]);
+      if (num && num > 0 && num <= 100) {
+        let rest = stripped.slice(match[0].length).trim();
+        const wrapped = rest.match(/^[《「『【\[［〔](.+)[》」』】\]］〕]$/);
+        if (wrapped && wrapped[1].trim()) rest = wrapped[1].trim();
+        rest = rest.replace(/^[\s:：·_—\-~～、,，.。]+/, '').trim();
+        if (rest.length >= 2) {
+          return withSegments(rest, num, true);
+        }
+      }
+    }
+  }
+  // ②c 中缀季标兜底（移植 zfdang #146 Tier3）：季标夹在标题中部——《【独播】第二季燃春续昼》
+  // （前置标签括号包裹）等。优先级低于尾/前缀层；基准名取括号包裹段之外的另一侧
+  // （如【独播】整段被包裹则取余部），两侧都可用时优先前段。同上负向断言防误判。
+  for (const pattern of MID_SEASON_PATTERNS) {
+    const match = stripped.match(pattern);
+    if (match && match.index !== undefined) {
+      const num = parseChineseNumber(match[1]);
+      if (num && num > 0 && num <= 100) {
+        const before = stripped.slice(0, match.index).replace(/[之]+$/, '').trim();
+        const after = stripped.slice(match.index + match[0].length)
+          .replace(/^[\s:：·_—\-~～、之]+/, '').trim();
+        const cleanSide = (t: string): string => {
+          const w = t.match(/^[《「『【\[［〔](.+)[》」』】\]］〕]$/);
+          return (w ? w[1] : t).replace(/^[\s:：·_—\-~～、,，.。]+|[\s:：·_—\-~～、,，.。]+$/g, '').trim();
+        };
+        const beforeC = cleanSide(before);
+        const afterC = cleanSide(after);
+        const wholeBracket = /^[（(【\[［〔][^）)】\]］〕]+[）)】\]］〕]$/.test(before);
+        const base = wholeBracket && afterC ? afterC : (beforeC || afterC);
+        if (base.length >= 2) {
+          return withSegments(base, num, true);
         }
       }
     }

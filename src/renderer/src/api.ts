@@ -143,9 +143,9 @@ export const api = {
   searchPage: (keyword: string, page: number): Promise<SearchResultPage> =>
     hg.searchPage(keyword, page),
 
-  /** 分类目录（App 端目录协议，失败降级热播搜索），sub 为题材 slug */
-  getCategory: (main: string, sub?: string, page?: number): Promise<CategoryPageResult> =>
-    hg.getCategory(main, sub, page),
+  /** 分类目录（App 端目录协议，失败降级热播搜索），sub 为题材 slug；filters 为筛选组合 */
+  getCategory: (main: string, sub?: string, page?: number, filters?: Record<string, string>): Promise<CategoryPageResult> =>
+    hg.getCategory(main, sub, page, filters),
 
   /** 榜单（App 端榜单目录协议），rankKey 如 hot-drama / hot-real-drama */
   getRank: (rankKey: string, page?: number): Promise<RankPageResult> =>
@@ -294,7 +294,7 @@ declare global {
       search(keyword: string): Promise<DramaCard[]>;
       searchSuggest(keyword: string): Promise<SearchSuggestion[]>;
       searchPage(keyword: string, page: number): Promise<SearchResultPage>;
-      getCategory(main: string, sub?: string, page?: number): Promise<CategoryPageResult>;
+      getCategory(main: string, sub?: string, page?: number, filters?: Record<string, string>): Promise<CategoryPageResult>;
       getRank(rankKey: string, page?: number): Promise<RankPageResult>;
       getDetail(seriesId: string): Promise<DramaDetail>;
       getPlayInfo(seriesId: string, itemId: string, force?: boolean, nextVid?: string, allowHevc?: boolean): Promise<PlayInfo>;

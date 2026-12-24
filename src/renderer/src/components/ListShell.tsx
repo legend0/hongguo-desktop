@@ -7,6 +7,8 @@ import { toast } from './Toast';
 interface ListShellProps {
   /** 固定区：标题 + 类型切换按钮（不随列表滚动） */
   head: ReactNode;
+  /** 滚动区顶部插槽（如分类筛选行）：随列表滚动，加载/错误状态也常驻不卸载 */
+  topSlot?: ReactNode;
   loading: boolean;
   loadingMore: boolean;
   hasMore: boolean;
@@ -34,6 +36,7 @@ interface ListShellProps {
  */
 export function ListShell({
   head,
+  topSlot,
   loading,
   loadingMore,
   hasMore,
@@ -117,6 +120,7 @@ export function ListShell({
     <div className="page list-page">
       <div className="list-head">{head}</div>
       <div className="list-body" ref={bodyRef} onScroll={onScroll}>
+        {topSlot}
         {loading ? <Loading /> : null}
         {error && !hasItems ? <ErrorTip message={error} onRetry={onRetry} /> : null}
 

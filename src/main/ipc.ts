@@ -119,12 +119,35 @@ async function searchPage(keyword: string, page: number): Promise<SearchResultPa
   };
 }
 
-async function categoryPage(main: string, sub?: string, page = 1): Promise<CategoryPageResult> {
-  const r = await hg.dramaService.catalog({ category: main, genre: sub || '', page });
+/** 分类筛选维度白名单（= App 协议 select_items 键，主分类 genre/题材 theme 由独立参数承载） */
+const CATEGORY_FILTER_KEYS = new Set(['sort', 'category_dim_role', 'category_dim_epoch', 'gender', 'online_time', 'creation_status']);
+
+/** 校验渲染层传入的筛选组合：仅白名单键、字符集安全（值来自服务端 selector 面板，格式随维度不同） */
+function assertCategoryFilters(raw: unknown): Record<string, string> | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('筛选参数无效');
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!CATEGORY_FILTER_KEYS.has(key) || value === undefined || value === null || value === '') continue;
+    const v = String(value);
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(v)) throw new Error('筛选值无效');
+    out[key] = v;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+async function categoryPage(main: string, sub?: string, page = 1, filters?: Record<string, string>): Promise<CategoryPageResult> {
+  const r = await hg.dramaService.catalog({ category: main, genre: sub || '', page, filters });
   return {
     items: (r.results ?? []).map(toCard),
     // "全部"是协议外的默认筛选（genre 传空即全部），在适配层补到子标签首位
     subs: [{ key: '', label: '全部' }, ...(r.genres ?? []).map((g) => ({ key: g.slug, label: g.label }))],
+    // 全维度筛选面板（selector_rows 动态下发），供筛选栏渲染选项
+    filterGroups: (r.filterGroups ?? []).map((g: { type: string; options: { id: string; label: string }[]; selected?: string | null }) => ({
+      type: g.type,
+      options: g.options,
+      selected: g.selected ?? null,
+    })),
     hasMore: Boolean(r.hasMore),
   };
 }
@@ -520,11 +543,12 @@ export function registerIpc(): void {
   ipcMain.handle('net:search-page', userFacing((_e, keyword: string, page?: number) =>
     searchPage(assertStr(keyword, '搜索关键词', 100), assertPage(page)),
   ));
-  ipcMain.handle('net:category', userFacing((_e, main: string, sub?: string, page?: number) =>
+  ipcMain.handle('net:category', userFacing((_e, main: string, sub?: string, page?: number, filters?: Record<string, string>) =>
     categoryPage(
       assertStr(main, '分类', 60, /^[a-z0-9_-]{1,60}$/i),
       assertOptional(sub, '子分类', 60, /^[a-z0-9_-]{0,60}$/i),
       assertPage(page),
+      assertCategoryFilters(filters),
     ),
   ));
   ipcMain.handle('net:rank', userFacing((_e, rankKey: string, page?: number) =>

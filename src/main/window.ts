@@ -209,23 +209,23 @@ export function createMainWindow(): void {
 
   // ===== 控制台调试模式 =====
   // 触发方式（任一）：
-  //   1. 运行时按 F12 或 Ctrl+Shift+I 开关
+  //   1. 运行时按 F12 或 Ctrl+Shift+I 开关（仅开发模式 / HONGGUO_DEVTOOLS=1，正式包已移除快捷键）
   //   2. 环境变量 HONGGUO_DEVTOOLS=1 启动时自动打开
   //   3. 开发模式（pnpm dev）默认自动打开
   const isDev = Boolean(process.env['ELECTRON_RENDERER_URL']);
   const forceDevtools = process.env['HONGGUO_DEVTOOLS'] === '1';
   if (isDev || forceDevtools) {
     win.webContents.openDevTools({ mode: 'detach' });
+    win.webContents.on('before-input-event', (_e, input) => {
+      if (input.type !== 'keyDown') return;
+      const isF12 = input.key === 'F12';
+      const isCtrlShiftI =
+        input.control && input.shift && (input.key === 'I' || input.key === 'i');
+      if (isF12 || isCtrlShiftI) {
+        win.webContents.toggleDevTools();
+      }
+    });
   }
-  win.webContents.on('before-input-event', (_e, input) => {
-    if (input.type !== 'keyDown') return;
-    const isF12 = input.key === 'F12';
-    const isCtrlShiftI =
-      input.control && input.shift && (input.key === 'I' || input.key === 'i');
-    if (isF12 || isCtrlShiftI) {
-      win.webContents.toggleDevTools();
-    }
-  });
 
   if (process.env['ELECTRON_RENDERER_URL']) {
     win.loadURL(process.env['ELECTRON_RENDERER_URL']);

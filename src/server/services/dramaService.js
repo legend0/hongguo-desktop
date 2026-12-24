@@ -154,16 +154,19 @@ class DramaService {
 
   /**
    * 浏览剧场列表/分类（任务 63：短 TTL 缓存 + 在途共享，吸收重复请求）
+   * @param {object} options.filters - 分类筛选组合（键 = select_items 维度，值 = selector_item_id）
    */
   async catalog(options = {}) {
     const page = Number(options.page) || 1;
     const category = options.category || 'hot-drama';
     const genre = options.genre || '';
-    const cacheKey = `${page}|${category}|${genre}`;
+    const filters = options.filters || {};
+    const filtersKey = Object.keys(filters).sort().map((k) => `${k}=${filters[k]}`).join('&');
+    const cacheKey = `${page}|${category}|${genre}|${filtersKey}`;
     const cached = this.catalogCache.get(cacheKey);
     if (cached?.expires > Date.now()) return cached.data;
     if (this.catalogInflight.has(cacheKey)) return this.catalogInflight.get(cacheKey);
-    const p = this.fetchCatalog(page, category, genre).finally(() => this.catalogInflight.delete(cacheKey));
+    const p = this.fetchCatalog(page, category, genre, filters).finally(() => this.catalogInflight.delete(cacheKey));
     this.catalogInflight.set(cacheKey, p);
     return p;
   }
@@ -179,7 +182,7 @@ class DramaService {
    * @returns {Promise<object>} browseList 成功结果
    * @throws {Error} 最终失败时抛出（code 标记错误类别）
    */
-  async runAppCatalog(page, category, genre, t0) {
+  async runAppCatalog(page, category, genre, t0, filters = {}) {
     /** 协议层瞬时故障码：可退避重试（网络/超时/上游业务码偶发故障） */
     const TRANSIENT_CODES = ['APP_NETWORK', 'APP_TIMEOUT', 'APP_BUSINESS'];
     /** 瞬态错误判定：协议层 fail 的 code 白名单；无 code 的意外异常（网络层）也视为瞬态 */
@@ -201,7 +204,7 @@ class DramaService {
 
     for (let attempt = 0; attempt <= RETRY_DELAYS.length; attempt++) {
       try {
-        const res = await hgCatalog.browseList({ page, category, genre });
+        const res = await hgCatalog.browseList({ page, category, genre, filters });
         if (res && res.success !== false && Array.isArray(res.results)) {
           logger.info('DramaService', `成功获取分类短剧: 返回 ${res.results.length} 部短剧, total=${res.total}, 耗时 ${Date.now() - t0}ms`);
           return res;
@@ -231,10 +234,11 @@ class DramaService {
    * @returns {Promise<object>} 分类列表结果
    * @throws {Error} 非热播分类且 App 目录接口失败时抛出
    */
-  async fetchCatalog(page, category, genre) {
+  async fetchCatalog(page, category, genre, filters = {}) {
     const t0 = Date.now();
-    const cacheKey = `${page}|${category}|${genre}`;
-    logger.info('DramaService', `获取分类短剧列表 category=${category}, genre="${genre}", page=${page}`);
+    const filtersKey = Object.keys(filters).sort().map((k) => `${k}=${filters[k]}`).join('&');
+    const cacheKey = `${page}|${category}|${genre}|${filtersKey}`;
+    logger.info('DramaService', `获取分类短剧列表 category=${category}, genre="${genre}", filters="${filtersKey}", page=${page}`);
     let winner = null;
     let lastErr = null;
 
@@ -242,7 +246,7 @@ class DramaService {
     // 题材筛选齐备，任务 98 回归实证 Web 卡片通道丢 genres/分页）；官网分类数据无公开
     // /api，页面卡片 DOM 仅作 App 失败时的备用（嗅探备用层，支持 ?page=N 与子路径子分类）
     try {
-      winner = { tag: 'app', value: await this.runAppCatalog(page, category, genre, t0) };
+      winner = { tag: 'app', value: await this.runAppCatalog(page, category, genre, t0, filters) };
     } catch (e) {
       e.fromApp = true;
       lastErr = e;

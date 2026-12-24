@@ -13,8 +13,9 @@ const CATEGORIES: { to: string; icon: ReactNode; label: string }[] = [
 
 /**
  * 左侧导航（浏览 + 个人区，激活态带品牌色竖条）。
- * 详情页 / 播放页没有自己的导航项，此时保持"来源菜单"的高亮：
- * 例如从「真人剧」分类点进某部剧，侧边栏的真人剧仍是激活态。
+ * 详情页 / 播放页没有自己的导航项：剧详情/播放页保持"来源菜单"的高亮
+ * （例如从「真人剧」分类点进某部剧，侧边栏的真人剧仍是激活态）；
+ * 演员详情页归属剧星榜板块，固定高亮「剧星榜」。
  */
 export function Sidebar() {
   const favorites = useFavorites();
@@ -25,13 +26,14 @@ export function Sidebar() {
 
   useEffect(() => {
     const p = location.pathname;
-    const isSubPage = p.startsWith('/drama/') || p.startsWith('/player/');
+    const isSubPage = p.startsWith('/drama/') || p.startsWith('/player/') || p.startsWith('/actor/');
     if (!isSubPage) setLastSection(p);
   }, [location.pathname]);
 
-  /** 激活判定：详情/播放页回落到 lastSection，其余按前缀匹配 */
+  /** 激活判定：剧详情/播放页回落到 lastSection，演员详情固定剧星榜，其余按前缀匹配 */
   const isActive = (to: string) => {
     const p = location.pathname;
+    if (p.startsWith('/actor/')) return to === '/actors';
     const isSubPage = p.startsWith('/drama/') || p.startsWith('/player/');
     const target = isSubPage ? lastSection : p;
     if (to === '/') return target === '/';

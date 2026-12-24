@@ -13,9 +13,9 @@ const api = {
   searchSuggest: (keyword: string) => ipcRenderer.invoke('net:search-suggest', keyword),
   /** 搜索结果分页 */
   searchPage: (keyword: string, page: number) => ipcRenderer.invoke('net:search-page', keyword, page),
-  /** 分类页（主分类 + 子标签 + 卡片，App 端目录协议） */
-  getCategory: (main: string, sub?: string, page = 1) =>
-    ipcRenderer.invoke('net:category', main, sub, page),
+  /** 分类页（主分类 + 子标签 + 卡片，App 端目录协议）；filters 为筛选组合（select_items 维度键） */
+  getCategory: (main: string, sub?: string, page = 1, filters?: Record<string, string>) =>
+    ipcRenderer.invoke('net:category', main, sub, page, filters),
   /** 榜单页（tab + 排名列表，App 端榜单协议） */
   getRank: (rankKey: string, page = 1) => ipcRenderer.invoke('net:rank', rankKey, page),
   /** 详情（官网 player 页解析，含全部分集 vid） */

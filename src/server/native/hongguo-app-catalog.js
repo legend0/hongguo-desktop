@@ -8,9 +8,39 @@ const CATEGORIES = { 'real-drama': ['default', 'short_play'], 'comic-drama': ['c
 const RANKS = { 'hot-drama': ['all', 'ranklist_hot_play_sc'], 'hot-real-drama': ['human', 'human_hot_play'],
   'hot-comic-drama': ['comic_series_rank', 'comic_series_hot_play'], 'hot-ai-drama': ['ai_playlet', 'ai_playlet_hot_play'] };
 const TIMEOUT_MS = 10000, CACHE_MS = 120000, MAX_SESSIONS = 32, MAX_PAGES = 8;
+/** 会话静默重建上限：pg 超过该值+1 时不再自动补拉（重建约 pg×600ms，深页代价过高） */
+const REBUILD_MAX = 10;
 const sessions = new Map();
 const appError = (message, code = 'APP_SCHEMA') => Object.assign(new Error(message), { code });
 const fail = (error, sourceUrl) => ({ success: false, error: `${error.message}，可重试或切换官网`, code: error.code || 'APP_NETWORK', sourceUrl });
+
+/** 分类筛选维度白名单（= 请求体 select_items 的键，排除主分类 genre 与题材 theme 单列）。
+ *  值取自服务端 selector_rows 下发的 selector_item_id，格式随维度可能不同（cate_N / 数字等），
+ *  因此仅做字符集白名单校验，不做格式强约束。 */
+const FILTER_KEYS = new Set(['sort', 'category_dim_role', 'category_dim_epoch', 'gender', 'online_time', 'creation_status']);
+const FILTER_VALUE_RE = /^[A-Za-z0-9_-]{1,40}$/;
+
+/** 清洗外部传入的筛选组合：仅白名单键、非空、字符集合法；返回稳定序对象（用于缓存键）。 */
+function sanitizeFilters(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const key of [...FILTER_KEYS].sort()) {
+    const value = raw[key];
+    if (value === undefined || value === null || value === '') continue;
+    const v = String(value);
+    if (!FILTER_VALUE_RE.test(v)) continue;
+    out[key] = v;
+  }
+  return out;
+}
+
+/** 筛选组合的缓存键片段（键已稳定序） */
+function filtersKey(filters) {
+  return Object.entries(filters).map(([k, v]) => `${k}=${v}`).join('&') || '-';
+}
+
+/** 响应 selector_rows 中纳入 UI 的维度（未知 type 丢弃，防协议变化撑爆响应） */
+const PANEL_TYPES = new Set(['sort', 'category_dim_theme', 'category_dim_role', 'category_dim_epoch', 'gender', 'online_time', 'creation_status']);
 
 function discard(key, state) {
   for (const request of state.pending.values()) request.controller.abort();
@@ -62,7 +92,7 @@ function parsePage(payload, category, genre, page, cursor, state, sourceUrl) {
   const data = payload.data;
   if (!data || typeof data !== 'object') throw appError('App 目录缺少列表数据');
   const ranking = RANKS[category], view = data.cell_view;
-  let rows, genres = state.genres;
+  let rows, genres = state.genres, filterGroups = state.filterGroups;
   if (ranking) {
     if (!Array.isArray(view?.cell_data)) throw appError('App 榜单结构异常');
     const selected = view.cell_selector?.outer_row?.items?.find(item => item.is_selected === true);
@@ -74,13 +104,29 @@ function parsePage(payload, category, genre, page, cursor, state, sourceUrl) {
     if (!Array.isArray(data.video_data)) throw appError('App 分类结构异常');
     rows = data.video_data;
     if (Array.isArray(data.selector_rows) && (page === 1 || data.selector_rows.length)) {
-      const themes = data.selector_rows.find(row => row?.type === 'category_dim_theme');
+      // 全维度选择面板：每行 type + items[{selector_item_id, show_name, is_selected}]，
+      // 选项动态下发，UI 不硬编码（此前只读 theme 行，其余维度全部丢弃）
+      const panel = {};
+      for (const row of data.selector_rows) {
+        const type = String(row?.type || '');
+        if (!PANEL_TYPES.has(type) || !Array.isArray(row?.items)) continue;
+        const options = [];
+        let selected = null;
+        for (const item of row.items) {
+          const id = String(item?.selector_item_id || '');
+          const label = cleanTitle(item?.show_name);
+          if (!id || !label) continue;
+          if (item?.is_selected === true) selected = id;
+          options.push({ id, label });
+        }
+        if (options.length) panel[type] = { type, options, selected };
+      }
+      filterGroups = Object.values(panel);
+      const themes = panel.category_dim_theme;
       const seen = new Set();
-      genres = (Array.isArray(themes?.items) ? themes.items : []).flatMap(item => {
-        const slug = String(item?.selector_item_id || ''), label = cleanTitle(item?.show_name);
-        if (!/^cate_\d{1,8}$/.test(slug) || !label || seen.has(slug)) return [];
-        seen.add(slug); return [{ slug, label }];
-      });
+      genres = (themes ? themes.options : [])
+        .filter(o => /^cate_\d{1,8}$/.test(o.id) && !seen.has(o.id) && (seen.add(o.id), true))
+        .map(o => ({ slug: o.id, label: o.label }));
       if (genre && !genres.some(item => item.slug === genre)) throw appError('App 题材已变化，请重新加载分类', 'APP_INPUT');
     }
   }
@@ -96,34 +142,51 @@ function parsePage(payload, category, genre, page, cursor, state, sourceUrl) {
   if (more && (offset === null || offset <= cursor.offset || typeof sessionId !== 'string' || !sessionId || sessionId.length > 4096)) {
     throw appError('App 分页游标无效，请重新加载第 1 页', 'APP_CURSOR');
   }
-  return { response: { success: true, results, page, total: 0, totalPages: 0, hasMore: more && page < 50, genres, sourceUrl },
+  return { response: { success: true, results, page, total: 0, totalPages: 0, hasMore: more && page < 50, genres, filterGroups, sourceUrl },
     next: more && page < 50 ? { offset, sessionId } : null };
 }
 
 async function browseList(options = {}) {
-  const { category = 'real-drama', genre = '', page = 1, forceRefresh = false, catalogScope = 'default' } = options || {};
+  const { category = 'real-drama', genre = '', page = 1, forceRefresh = false, catalogScope = 'default', filters: rawFilters } = options || {};
+  const filters = sanitizeFilters(rawFilters);
   const pg = parseSearchInteger(page), ranking = RANKS[category];
   const sourceUrl = `${SITE}/${ranking ? 'rank' : 'category'}/${encodeURIComponent(category)}${pg > 1 ? `?page=${pg}` : ''}`;
   if ((!Object.hasOwn(CATEGORIES, category) && !Object.hasOwn(RANKS, category) && category !== 'comic') ||
       !['default', 'browse'].includes(catalogScope) || typeof genre !== 'string' || (genre && (!/^cate_\d{1,8}$/.test(genre) || ranking)) || pg === null || pg < 1 || pg > 50) {
     return fail(appError('App 分类、题材或页码无效', 'APP_INPUT'), sourceUrl);
   }
-  if (category === 'comic') return { success: true, results: [], page: 1, total: 0, totalPages: 0, hasMore: false, genres: [], sourceUrl,
+  if (category === 'comic') return { success: true, results: [], page: 1, total: 0, totalPages: 0, hasMore: false, genres: [], filterGroups: [], sourceUrl,
     unsupported: true, emptyMessage: '漫画属于图文阅读，暂不支持视频播放或下载；请切换「漫剧」或打开官网阅读。' };
   // Recommendation refreshes must not invalidate the discovery page's cursor chain.
-  const key = `${catalogScope}\0${category}\0${genre}`;
+  // 筛选组合纳入会话键：不同维度组合各自维护独立游标链，切换筛选不串页
+  const key = `${catalogScope}\0${category}\0${genre}\0${filtersKey(filters)}`;
   let state = sessions.get(key);
   if (state && (state.expires <= Date.now() || (forceRefresh && pg === 1 && !state.pending.get(1)?.forceRefresh))) {
     discard(key, state); state = null;
   }
   if (!state) {
-    if (pg !== 1) return fail(appError('App 分页记录已失效，请重新加载第 1 页', 'APP_CURSOR'), sourceUrl);
-    state = { expires: Date.now() + CACHE_MS, genres: [], pages: new Map(), cursors: new Map([[1, { offset: 0, sessionId: '' }]]), pending: new Map() };
+    // 会话缺失不再直接判失效：先建新会话，pg>1 时下方静默重建游标链（应用重启 /
+    // 闲置过期 / LRU 挤出后，KeepAlive 缓存页继续滚动即可无感续载）
+    state = { expires: Date.now() + CACHE_MS, genres: [], filterGroups: [], pages: new Map(), cursors: new Map([[1, { offset: 0, sessionId: '' }]]), pending: new Map() };
     sessions.set(key, state);
     if (sessions.size > MAX_SESSIONS) { const oldest = sessions.keys().next().value; discard(oldest, sessions.get(oldest)); }
   }
+  // 静默重建：新会话（仅第 1 页游标）请求深页时，顺序补拉 1..pg-1 重建游标链。
+  // 逐页经正常请求通道（缓存/去重/并发合并全复用），中途失败即透传原因（下次
+  // 重试从已建游标处续建）；超过上限仍按会话失效处理，由前端整页刷新兜底
+  if (pg !== 1 && state.cursors.size <= 1) {
+    if (pg > REBUILD_MAX + 1) return fail(appError('App 分页记录已失效，请重新加载第 1 页', 'APP_CURSOR'), sourceUrl);
+    for (let p = 1; p < pg; p++) {
+      const rebuilt = await browseList({ ...options, page: p, forceRefresh: false });
+      if (rebuilt && rebuilt.success === false) return rebuilt;
+    }
+  }
   if (state.pending.has(pg)) return state.pending.get(pg).promise;
-  if (!forceRefresh && state.pages.has(pg)) return state.pages.get(pg);
+  if (!forceRefresh && state.pages.has(pg)) {
+    // 缓存命中同样滑动续期：持续浏览即会话不衰减（部分页在上游 TTL 内仍然有效）
+    state.expires = Date.now() + CACHE_MS;
+    return state.pages.get(pg);
+  }
   const cursor = state.cursors.get(pg);
   if (!cursor) return fail(appError('App 尚无这一页的游标，请逐页浏览或重新加载第 1 页', 'APP_CURSOR'), sourceUrl);
   if (forceRefresh) {
@@ -149,15 +212,19 @@ async function browseList(options = {}) {
         sub_selected_items: ranking[1], panel_selected_items: '', offset: String(cursor.offset), session_id: cursor.sessionId, filter_ids: '', unlimited_selector_change_type: '0' };
     } else {
       body = { filter_ids: '', req_scene: CATEGORIES[category][0], offset: cursor.offset, need_selector_panel: pg === 1, limit: 30,
-        select_items: { genre: [CATEGORIES[category][1]], sort: ['hot_score'], category_dim_theme: genre ? [genre] : [],
-          category_dim_role: [], category_dim_epoch: [], gender: [], online_time: [], creation_status: [] },
+        select_items: { genre: [CATEGORIES[category][1]], sort: [filters.sort || 'hot_score'], category_dim_theme: genre ? [genre] : [],
+          category_dim_role: filters.category_dim_role ? [filters.category_dim_role] : [], category_dim_epoch: filters.category_dim_epoch ? [filters.category_dim_epoch] : [],
+          gender: filters.gender ? [filters.gender] : [], online_time: filters.online_time ? [filters.online_time] : [], creation_status: filters.creation_status ? [filters.creation_status] : [] },
         session_id: cursor.sessionId, req_type: pg === 1 ? 'default' : 'only_content', client_req_type: 3 };
     }
     const signed = signedMetadataRequest(ranking ? RANK_API : CATEGORY_API, values, body);
     const payload = await requestJson(signed.url, { method: ranking ? 'GET' : 'POST', headers: signed.headers, data: signed.body }, deadline, controller.signal);
     const parsed = parsePage(payload, category, genre, pg, cursor, state, sourceUrl);
     if (sessions.get(key) === state && !controller.signal.aborted) {
+      // 滑动续期（方案 A）：每次成功取页刷新过期时间，持续浏览的会话不再闲置过期
+      state.expires = Date.now() + CACHE_MS;
       state.genres = parsed.response.genres;
+      state.filterGroups = parsed.response.filterGroups;
       state.pages.set(pg, parsed.response);
       if (state.pages.size > MAX_PAGES) state.pages.delete([...state.pages.keys()].find(cachedPage => cachedPage !== 1));
       if (parsed.next) state.cursors.set(pg + 1, parsed.next);

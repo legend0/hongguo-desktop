@@ -5,11 +5,12 @@ import { Cover } from '../components/Cover';
 import { DramaCardView } from '../components/DramaCard';
 import { IconFire, IconChevronLeft, IconChevronRight } from '../components/Icons';
 import { ErrorTip, Loading } from '../components/Feedback';
+import { ListShell } from '../components/ListShell';
 import { usePagedList } from '../hooks/usePagedList';
 import { useAsync } from '../hooks/useAsync';
-import type { ActorCard, ActorWorksPage, DramaCard } from '../types';
+import type { ActorCard, DramaCard } from '../types';
 
-/** 演员主页：头像/简介（App 端演员协议）+ 相关演员 + 作品网格（分页）。 */
+/** 演员主页：头像/简介（App 端演员协议）+ 相关演员 + 作品网格（滚动加载）。 */
 export function ActorDetailPage() {
   const { actorId = '' } = useParams();
   // 列表页跳转携带的人气/名次（详情协议不返回这两项，有则展示）
@@ -61,94 +62,103 @@ export function ActorDetailPage() {
   const total = works.meta?.total;
 
   return (
-    <div className="page page-pad actor-detail">
-      <div className="actor-hero">
-        <Cover src={data?.avatarUrl || ''} alt={data?.name || ''} className="actor-hero-ava" />
-        <div className="actor-hero-info">
-          <div className="actor-hero-name-row">
-            <h2>{data?.name || '未知演员'}</h2>
-            {nav?.rank ? <span className="actor-rank-pill">剧星榜 TOP {nav.rank}</span> : null}
-            {nav?.score ? (
-              <span className="actor-score-pill">
-                <IconFire size={12} />
-                {nav.score}
-              </span>
-            ) : null}
-          </div>
-          {nav?.subTitles?.length ? (
-            <div className="actor-hero-chips">
-              {nav.subTitles.slice(0, 3).map((s) => (
-                <span key={s} className="chip">
-                  {s}
-                </span>
-              ))}
-            </div>
-          ) : null}
-          {data?.intro ? <p className="actor-hero-intro">{data.intro}</p> : null}
+    <ListShell
+      head={
+        <div className="section-head">
+          <h2>出演作品</h2>
+          {total ? <span className="more">共 {total} 部</span> : null}
         </div>
-      </div>
-
-      {related.length > 0 ? (
+      }
+      topSlot={
         <>
-          <div className="section-head">
-            <h2>合作演员</h2>
-            <span className="more">{related.length} 人</span>
-          </div>
-          <div className="dt-cast-band actor-cast-band">
-            <div className="dt-cast-strip-wrap">
-              <div className="dt-cast-strip" ref={castStripRef}>
-                {related.map((r) => (
-                  <Link key={r.id} to={`/actor/${r.id}`} className="dt-cast-item" title={r.intro || r.name}>
-                    <div className="dt-cast-face">
-                      {r.avatarUrl ? (
-                        <img src={r.avatarUrl} alt={r.name} referrerPolicy="no-referrer" />
-                      ) : (
-                        <span>{r.name.slice(0, 1)}</span>
-                      )}
-                    </div>
-                    <div className="dt-cast-name">{r.name}</div>
-                  </Link>
-                ))}
+          <div className="actor-hero">
+            <Cover src={data?.avatarUrl || ''} alt={data?.name || ''} className="actor-hero-ava" />
+            <div className="actor-hero-info">
+              <div className="actor-hero-name-row">
+                <h2>{data?.name || '未知演员'}</h2>
+                {nav?.rank ? <span className="actor-rank-pill">剧星榜 TOP {nav.rank}</span> : null}
+                {nav?.score ? (
+                  <span className="actor-score-pill">
+                    <IconFire size={12} />
+                    {nav.score}
+                  </span>
+                ) : null}
               </div>
-              <button
-                className={`dt-cast-arrow left${castCanL ? ' show' : ''}`}
-                aria-label="向左滑动合作演员"
-                onClick={() => castStripRef.current?.scrollBy({ left: -320, behavior: 'smooth' })}
-              >
-                <IconChevronLeft size={16} />
-              </button>
-              <button
-                className={`dt-cast-arrow right${castCanR ? ' show' : ''}`}
-                aria-label="向右滑动合作演员"
-                onClick={() => castStripRef.current?.scrollBy({ left: 320, behavior: 'smooth' })}
-              >
-                <IconChevronRight size={16} />
-              </button>
+              {nav?.subTitles?.length ? (
+                <div className="actor-hero-chips">
+                  {nav.subTitles.slice(0, 3).map((s) => (
+                    <span key={s} className="chip">
+                      {s}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+              {data?.intro ? <p className="actor-hero-intro">{data.intro}</p> : null}
             </div>
           </div>
-        </>
-      ) : null}
 
-      <div className="section-head">
-        <h2>出演作品</h2>
-        {total ? <span className="more">共 {total} 部</span> : null}
-      </div>
+          {related.length > 0 ? (
+            <>
+              <div className="section-head">
+                <h2>合作演员</h2>
+                <span className="more">{related.length} 人</span>
+              </div>
+              <div className="dt-cast-band actor-cast-band">
+                <div className="dt-cast-strip-wrap">
+                  <div className="dt-cast-strip" ref={castStripRef}>
+                    {related.map((r) => (
+                      <Link key={r.id} to={`/actor/${r.id}`} className="dt-cast-item" title={r.intro || r.name}>
+                        <div className="dt-cast-face">
+                          {r.avatarUrl ? (
+                            <img src={r.avatarUrl} alt={r.name} referrerPolicy="no-referrer" />
+                          ) : (
+                            <span>{r.name.slice(0, 1)}</span>
+                          )}
+                        </div>
+                        <div className="dt-cast-name">{r.name}</div>
+                      </Link>
+                    ))}
+                  </div>
+                  <button
+                    className={`dt-cast-arrow left${castCanL ? ' show' : ''}`}
+                    aria-label="向左滑动合作演员"
+                    onClick={() => castStripRef.current?.scrollBy({ left: -320, behavior: 'smooth' })}
+                  >
+                    <IconChevronLeft size={16} />
+                  </button>
+                  <button
+                    className={`dt-cast-arrow right${castCanR ? ' show' : ''}`}
+                    aria-label="向右滑动合作演员"
+                    onClick={() => castStripRef.current?.scrollBy({ left: 320, behavior: 'smooth' })}
+                  >
+                    <IconChevronRight size={16} />
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : null}
+        </>
+      }
+      loading={works.loading}
+      loadingMore={works.loadingMore}
+      hasMore={works.hasMore}
+      error={works.error}
+      hasItems={works.items.length > 0}
+      onRetry={works.reload}
+      onRetryMore={works.retryMore}
+      onLoadMore={works.loadMore}
+      contentKey={works.items.length}
+      empty={
+        works.items.length === 0 && !works.loading ? (
+          <div className="center-tip">暂无收录的作品</div>
+        ) : null
+      }
+    >
       <div className="grid">
         {works.items.map((d) => (
           <DramaCardView key={d.id} drama={d} />
         ))}
       </div>
-      {works.loading ? <Loading /> : null}
-      {!works.loading && !works.hasMore && works.items.length === 0 ? (
-        <div className="center-tip">暂无收录的作品</div>
-      ) : null}
-      {works.hasMore ? (
-        <div className="center-tip">
-          <button className="btn" onClick={works.loadMore} disabled={works.loadingMore}>
-            {works.loadingMore ? '加载中…' : '加载更多作品'}
-          </button>
-        </div>
-      ) : null}
-    </div>
+    </ListShell>
   );
 }

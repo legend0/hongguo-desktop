@@ -29,7 +29,7 @@ export function RankPage() {
   const { items, meta, loading, loadingMore, error, hasMore, loadMore, retryMore, reload } =
     usePagedList(
       (page) =>
-        api.getRank(tab, page).then((r) => ({ items: r.items, meta: { tabs: r.tabs } })),
+        api.getRank(tab, page).then((r) => ({ items: r.items, hasMore: r.hasMore, meta: { tabs: r.tabs } })),
       tab,
     );
 
@@ -48,7 +48,7 @@ export function RankPage() {
         <>
           <div className="section-head">
             <h2>榜单</h2>
-            <span className="more">{items.length} 部作品</span>
+            <span className="more">已加载 {items.length} 部</span>
           </div>
           <div className="main-tabs">
             {tabs.map((t) => (
