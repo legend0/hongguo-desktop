@@ -40,10 +40,11 @@ publish:
 # 升级内容写入 latest.yml 的 releaseNotes 字段（任务 123，用户要求）：
 # 应用内更新弹窗优先直接读取，不再经 GitHub API 补拉发布正文解析（避免文本解析问题）。
 # 每次发布前手动更新为本版的升级内容（与 GitHub Release 说明保持一致）
-releaseNotes: |
-  1. 播放记录与收藏支持云端删除同步
-  2. 优化切集预取与播放兜底，切集更流畅
-  3. 更新弹窗直接展示升级内容
+releaseInfo:
+  releaseNotes: |
+    1. 播放记录与收藏支持云端删除同步
+    2. 优化切集预取与播放兜底，切集更流畅
+    3. 更新弹窗直接展示升级内容
 
 win:
   icon: resources/icon.png
