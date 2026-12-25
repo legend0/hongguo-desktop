@@ -58,11 +58,16 @@ export function ListShell({
   const scrollTopRef = useRef(0);
   // 缓存层激活状态（非缓存环境恒为 true，effect 只在状态变化时恢复/记录一次）
   const active = useCacheActive();
-  // 失活记录在 render 阶段：DOM 尚未隐藏，能读到真实滚动位置（useEffect 里读时已归零）
-  if (!active) {
+  // 失活保存只在 active true→false 的转换帧执行：休眠期（display:none 后）的任何重渲染
+  // 读到的 scrollTop 恒为 0，若不加转换守卫会把已保存的深层位置覆盖为 0，
+  // 返回时直接回到顶部（触发源：DimRow 的 ResizeObserver 0 尺寸回调、筛选行
+  // IntersectionObserver 失活回调、在途分页请求落地 setItems 等）
+  const prevActiveRef = useRef(true);
+  if (prevActiveRef.current && !active) {
     const el = bodyRef.current;
     if (el) scrollTopRef.current = el.scrollTop;
   }
+  prevActiveRef.current = active;
   useEffect(() => {
     if (!active) return;
     const el = bodyRef.current;

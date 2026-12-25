@@ -638,11 +638,9 @@ export function registerIpc(): void {
     const r = await hg.account.logout();
     return Boolean(r?.success);
   }));
-  ipcMain.handle('net:account-history', userFacing(async () => {
-    const r = await hg.account.history();
-    if (!r?.success) throw new Error(r?.notice || r?.error || '云端播放进度获取失败');
-    const items = Array.isArray(r.items) ? r.items : [];
-    return items.map((it: Record<string, unknown>) => ({
+  // 云端播放记录行映射（net:account-history 与 net:account-history-full 共用）
+  const mapAccountProgressRows = (items: Array<Record<string, unknown>> = []) =>
+    items.map((it: Record<string, unknown>) => ({
       seriesId: acctStr(it.series_id),
       vid: acctStr(it.vid),
       seriesTitle: acctStr(it.title),
@@ -653,6 +651,19 @@ export function registerIpc(): void {
       lastWatchTime: Number(it.watched_at) || Date.now(),
       coverUrl: acctStr(it.cover) || undefined,
     }));
+  ipcMain.handle('net:account-history', userFacing(async () => {
+    const r = await hg.account.history();
+    if (!r?.success) throw new Error(r?.notice || r?.error || '云端播放进度获取失败');
+    return mapAccountProgressRows(Array.isArray(r.items) ? r.items : []);
+  }));
+  ipcMain.handle('net:account-history-full', userFacing(async () => {
+    // 全量分页读取（删除差集判定源）；未登录按 no-op（ok=false），真失败上抛中文错误
+    const r = await hg.account.historyFull();
+    if (!r?.success) {
+      if (r?.need_login) return { ok: false, complete: false, rows: [] };
+      throw new Error(r?.notice || r?.error || '云端播放进度获取失败');
+    }
+    return { ok: true, complete: Boolean(r.complete), rows: mapAccountProgressRows(Array.isArray(r.items) ? r.items : []) };
   }));
   ipcMain.handle('net:account-favorites', userFacing(async () => {
     const r = await hg.account.favorites();
@@ -666,6 +677,26 @@ export function registerIpc(): void {
       favoritedAt: Number(it.favorited_at) || Date.now(),
     }));
   }));
+  ipcMain.handle('net:account-favorites-full', userFacing(async () => {
+    // 全量分页读取（删除差集判定源）；未登录按 no-op（ok=false），真失败上抛中文错误
+    const r = await hg.account.favoritesFull();
+    if (!r?.success) {
+      if (r?.need_login) return { ok: false, complete: false, rows: [] };
+      throw new Error(r?.notice || r?.error || '云端收藏获取失败');
+    }
+    const items = Array.isArray(r.items) ? r.items : [];
+    return {
+      ok: true,
+      complete: Boolean(r.complete),
+      rows: items.map((it: Record<string, unknown>) => ({
+        seriesId: acctStr(it.series_id),
+        title: acctStr(it.title),
+        coverUrl: acctStr(it.cover) || undefined,
+        episodeCnt: Number(it.episode_count) || undefined,
+        favoritedAt: Number(it.favorited_at) || Date.now(),
+      })),
+    };
+  }));
   ipcMain.handle('net:account-favorite-set', userFacing(async (_e, seriesId: string, add: boolean) => {
     if (typeof seriesId !== 'string' || !seriesId) throw new Error('无效的参数: seriesId');
     if (typeof add !== 'boolean') throw new Error('无效的参数: add');
@@ -676,6 +707,26 @@ export function registerIpc(): void {
       throw new Error(r?.error || '收藏同步失败，请稍后重试');
     }
     return true;
+  }));
+  ipcMain.handle('net:account-history-delete', userFacing(async (_e, entries: unknown) => {
+    // 入参白名单化：只透传删除载荷需要的字段（缺省项服务层自行补 0，jackotom 同款）
+    const list = Array.isArray(entries) ? entries : [];
+    const clean = list
+      .filter((row): row is Record<string, unknown> => !!row && typeof row === 'object')
+      .map((row) => ({
+        series_id: typeof row.series_id === 'string' ? row.series_id : '',
+        vid: typeof row.vid === 'string' ? row.vid : '',
+        vid_index: Number(row.vid_index) || 0,
+        position_ms: Number(row.position_ms) || 0,
+        watched_at: Number(row.watched_at) || 0,
+      }));
+    const r = await hg.account.deleteCloudHistory(clean);
+    // 未登录按 no-op（渲染层本地删除照常）；真失败上抛中文错误
+    if (!r?.success) {
+      if (r?.need_login) return { ok: false, need_login: true, confirmed: false, deleted: 0 };
+      throw new Error(r?.error || '云端播放记录删除失败，请稍后重试');
+    }
+    return { ok: true, need_login: false, confirmed: Boolean(r.confirmed), deleted: Number(r.deleted) || 0 };
   }));
   ipcMain.handle('net:account-report-progress', userFacing(async (_e, p: unknown) => {
     if (!p || typeof p !== 'object') throw new Error('无效的参数: progress');

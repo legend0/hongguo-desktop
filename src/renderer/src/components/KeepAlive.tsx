@@ -63,11 +63,15 @@ export function cacheKeyOf(pathname: string, search: string): string | null {
 export function CacheLayer({ active, location, children }: { active: boolean; location: Location; children: ReactNode }) {
   /** 失活时的 app-main 滚动位置（首页等页面级滚动共用 app-main，须逐层记忆） */
   const mainScrollRef = useRef(0);
-  // 失活记录必须在 render 阶段完成：此时 DOM 尚未变更，能读到真实位置；
-  // 拖到 useEffect 读时 display:none 已生效，scrollTop 已被浏览器重置为 0
-  if (!active) {
+  // 失活保存只在 active true→false 的转换帧执行（render 阶段 DOM 尚未变更，能读到真实位置；
+  // 拖到 useEffect 读时 display:none 已生效，scrollTop 已被浏览器重置为 0）。
+  // 与 ListShell 同类的转换守卫：休眠期重渲染读到的 app-main.scrollTop 是「当前激活页」的
+  // 位置而非本层的，若覆盖保存会导致该层激活时滚动错乱
+  const prevActiveRef = useRef(true);
+  if (prevActiveRef.current && !active) {
     mainScrollRef.current = document.getElementById('app-main')?.scrollTop ?? 0;
   }
+  prevActiveRef.current = active;
   useEffect(() => {
     if (!active) return;
     const main = document.getElementById('app-main');

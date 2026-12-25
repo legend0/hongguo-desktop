@@ -178,12 +178,18 @@ declare module '@hongguo/server' {
       profile(): Promise<{ success: boolean; anonymous?: boolean; user?: Record<string, unknown>; notice: string }>;
       /** 云端播放进度（read_progress/list + read_history 兜底 + multi-detail 补剧名） */
       history(): Promise<{ success: boolean; items?: Record<string, unknown>[]; source?: string; need_login?: boolean; notice: string; error: string }>;
+      /** 云端播放记录全量分页读取（read_history/list，官方历史页同源；complete=视图完整可判删除差集） */
+      historyFull(): Promise<{ success: boolean; items?: Record<string, unknown>[]; complete: boolean; need_login?: boolean; notice: string; error: string }>;
       /** 书架收藏（bookshelf/video/info/v1/） */
       favorites(): Promise<{ success: boolean; items?: Record<string, unknown>[]; need_login?: boolean; notice: string; error: string }>;
+      /** 收藏全量分页读取（删除差集判定源；info→list 端点兜底；complete=视图完整） */
+      favoritesFull(): Promise<{ success: boolean; items?: Record<string, unknown>[]; complete: boolean; need_login?: boolean; notice: string; error: string }>;
       /** 收藏写入（bookshelf/video/update/v1/，video_shelf_operate_type 0=加 1=删；101045=已生效幂等） */
       setFavorite(seriesId: string, add: boolean): Promise<{ success: boolean; confirmed?: boolean; need_login?: boolean; notice: string; error: string }>;
       /** 播放进度上报（read_progress/upload，秒入参×1000，book_id/item_id 键名） */
       reportProgress(input: Record<string, unknown>): Promise<{ success: boolean; need_login?: boolean; error: string }>;
+      /** 云端删除播放记录（read_history/update + is_delete 软删；回读核对 confirmed；单批≤50 条） */
+      deleteCloudHistory(entries: Record<string, unknown>[]): Promise<{ success: boolean; confirmed?: boolean; deleted?: number; need_login?: boolean; notice: string; error: string }>;
       /** 是否已登录（jar 含 sessionid） */
       loggedIn(): boolean;
     };

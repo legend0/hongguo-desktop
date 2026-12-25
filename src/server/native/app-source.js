@@ -506,6 +506,8 @@ const ACCOUNT_API_ALLOWLIST = [
     '/reading/bookapi/read_progress/list/v1/',
     '/reading/bookapi/multi-detail/v1/',
     '/reading/bookapi/bookshelf/video/info/v1/',
+    // 新版书架快照端点（部分账号 info 返回 code:0+data:null 时的兜底，jackotom 口径）
+    '/reading/bookapi/bookshelf/video/list/v1/',
     '/reading/bookapi/bookshelf/video/update/v1/',
     '/reading/ugc/action/mget/v1/',
     '/reading/user/subscribe/list/v0/',
@@ -513,6 +515,8 @@ const ACCOUNT_API_ALLOWLIST = [
     '/reading/bookapi/plan/v:version/',
     '/reading/ugc/action/set/v1/',
     '/reading/bookapi/read_progress/upload/v1/',
+    // 云端删除播放记录（is_delete/use_soft_delete 软删；jackotom deleteHistory 同端点）
+    '/reading/bookapi/read_history/update/v1/',
 ];
 /**
  * 构造账号域签名请求（读请求 72232/7.2.2.32 档，写请求 73932/7.3.9.32 档）。

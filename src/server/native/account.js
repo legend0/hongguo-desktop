@@ -789,6 +789,42 @@ function createAccountService(options = {}) {
     }
 
     /**
+     * 解析书架单页载荷（info 与新版 list 端点同构，video_shelf_info 行 → 收藏条目）。
+     * collect_time 为收藏时刻（modify_time 会随观看变动，非收藏时间，MyDouyin #841 口径）。
+     * @param {Object} payload - 书架页载荷
+     * @returns {{items: Object[], hasMore: boolean, nextOffset: number}} 单页解析结果
+     */
+    function parseShelfPage(payload) {
+        const rows = Array.isArray(payload?.data?.video_shelf_info) ? payload.data.video_shelf_info : [];
+        const items = [];
+        const seen = new Set();
+        for (const row of rows) {
+            if (!row || typeof row !== 'object') continue;
+            const video = row.video_data && typeof row.video_data === 'object' ? row.video_data : row;
+            const seriesId = digits(video.series_id || row.series_id || row.book_id);
+            const title = str(row.series_title || video.title || row.book_name);
+            if (!seriesId || !title || seen.has(seriesId)) continue;
+            seen.add(seriesId);
+            items.push({
+                series_id: seriesId,
+                vid: '',
+                title,
+                cover: normalizeCover(row.series_cover_url || video.cover || video.cover_url || video.thumb_url || row.thumb_url),
+                episode_index: 1,
+                episode_count: Math.max(0, Number(video.episode_cnt || video.episode_count || row.episode_cnt) || 0),
+                position_ms: 0,
+                duration_ms: 0,
+                favorited_at: toMs(row.collect_time),
+            });
+        }
+        return {
+            items,
+            hasMore: payload?.data?.has_more === true,
+            nextOffset: Number(payload?.data?.next_offset),
+        };
+    }
+
+    /**
      * 收藏记录：App「我的收藏」真实走视频书架 bookshelf/video/info/v1/
      * （data.video_shelf_info，剧集级条目）。协议证据：N3urda/hongguoTV
      * CloudAccount.kt favorites/parseFavorites（源 HGTV AccountParser.favorites）。
@@ -797,35 +833,61 @@ function createAccountService(options = {}) {
     async function favorites() {
         if (!loggedIn()) return needLogin();
         try {
-            const payload = await apiRequest('/reading/bookapi/bookshelf/video/info/v1/', {});
-            const rows = Array.isArray(payload?.data?.video_shelf_info) ? payload.data.video_shelf_info : [];
-            const items = [];
-            const seen = new Set();
-            for (const row of rows) {
-                if (!row || typeof row !== 'object') continue;
-                const video = row.video_data && typeof row.video_data === 'object' ? row.video_data : row;
-                const seriesId = digits(video.series_id || row.series_id || row.book_id);
-                const title = str(row.series_title || video.title || row.book_name);
-                if (!seriesId || !title || seen.has(seriesId)) continue;
-                seen.add(seriesId);
-                items.push({
-                    series_id: seriesId,
-                    vid: '',
-                    title,
-                    cover: normalizeCover(row.series_cover_url || video.cover || video.cover_url || video.thumb_url || row.thumb_url),
-                    episode_index: 1,
-                    episode_count: Math.max(0, Number(video.episode_cnt || video.episode_count || row.episode_cnt) || 0),
-                    position_ms: 0,
-                    duration_ms: 0,
-                    favorited_at: toMs(row.collect_time),
-                });
-            }
+            const page = parseShelfPage(await apiRequest('/reading/bookapi/bookshelf/video/info/v1/', {}));
+            const items = page.items;
             await enrichTitles(items);
             items.sort((a, b) => b.favorited_at - a.favorited_at);
             return { success: true, items, notice: items.length ? '' : '暂无收藏记录', error: '' };
         } catch (error) {
             logger.warn('Account', `收藏记录获取失败: ${safeMessage(error)}`);
             return fail('收藏记录获取失败，请稍后重试');
+        }
+    }
+
+    /**
+     * 收藏全量分页读取（删除差集判定源）。分页语义（MyDouyin CloudFavorites 同款）：
+     * 首页 info 不带参数；data.has_more 为真时以 {offset: next_offset, count:100} 翻页，
+     * 剧集级去重；上限 20 页。部分账号 info 返回 code:0 + data:null（书架快照已迁往
+     * 新版 list 端点，jackotom 口径）→ 回退 bookshelf/video/list/v1/ 读首页。
+     * has_more 耗尽 20 页仍为真 → complete=false（调用方据此跳过删除差集，防部分视图误删）。
+     * @returns {Promise<{success: boolean, items: Object[], complete: boolean, need_login?: boolean, notice: string, error: string}>} 全量收藏（favorited_at 倒序）
+     */
+    async function favoritesFull() {
+        if (!loggedIn()) return { success: false, need_login: true, items: [], complete: false, notice: '', error: '' };
+        try {
+            let payload = await apiRequest('/reading/bookapi/bookshelf/video/info/v1/', {});
+            let page = parseShelfPage(payload);
+            if (!page.items.length && (payload?.data === null || payload?.data === undefined)) {
+                // 新版书架快照端点兜底（info 对部分账号返回空 data）
+                payload = await apiRequest('/reading/bookapi/bookshelf/video/list/v1/', {});
+                page = parseShelfPage(payload);
+            }
+            const items = page.items.slice();
+            let offset = 0;
+            let complete = false;
+            for (let p = 0; p < 20; p++) {
+                if (!page.hasMore || page.nextOffset <= offset || !page.items.length) { complete = true; break; }
+                offset = page.nextOffset;
+                payload = await apiRequest('/reading/bookapi/bookshelf/video/info/v1/', {
+                    offset: String(offset), count: '100',
+                });
+                page = parseShelfPage(payload);
+                if (payload?.data === null || payload?.data === undefined) { complete = true; break; }
+                for (const item of page.items) {
+                    // 跨页重复（分页重叠）：保留 collect_time 较新的一条（historyFull 同口径）
+                    const prevIdx = items.findIndex((x) => x.series_id === item.series_id);
+                    if (prevIdx === -1) {
+                        items.push(item);
+                    } else if (item.favorited_at > items[prevIdx].favorited_at) {
+                        items[prevIdx] = item;
+                    }
+                }
+            }
+            items.sort((a, b) => b.favorited_at - a.favorited_at);
+            return { success: true, items, complete, notice: '', error: '' };
+        } catch (error) {
+            logger.warn('Account', `收藏全量读取失败: ${safeMessage(error)}`);
+            return { success: false, items: [], complete: false, notice: '', error: '收藏记录读取失败，请稍后重试' };
         }
     }
 
@@ -919,9 +981,116 @@ function createAccountService(options = {}) {
         }
     }
 
+    /**
+     * 云端删除播放记录（read_history/update/v1/，update_datas 条目 is_delete:true +
+     * use_soft_delete:true 软删）。协议证据：jackotom/hongguo-drama account-session.js
+     * historyDeletePayload/deleteHistory——官方 App 删除观看记录即走本端点软删；
+     * book_id/vid 为最长 19 位数字，载荷按字符串拼接保持精度（JSON.stringify 大整数
+     * 会丢精度，jackotom 同款做法）。回执核对纪律：code=0 仅回执，回读
+     * read_history/list（query_soft_deleted=false，官方历史页同一数据源）确认不在
+     * 列表才算 confirmed；本端回读上限 50 条，超出窗口的条目缺失不判删除成功。
+     * 已知边界：官方只删 read_history，read_progress 可能残留旧进度（回读合并须防
+     * 「复活」；渲染层以墓碑记录抑制，见 stores.ts deleteHistoryEverywhere）。
+     * @param {Array<string|{series_id: string, vid?: string, vid_index?: number, position_ms?: number, watched_at?: number}>} entries - 待删除条目（剧集级，最多 50 条）
+     * @returns {Promise<{success: boolean, confirmed?: boolean, deleted?: number, need_login?: boolean, notice: string, error: string}>} 删除结果
+     */
+    async function deleteCloudHistory(entries) {
+        if (!loggedIn()) return { success: false, need_login: true, notice: '', error: '请先扫码登录红果账号' };
+        const list = Array.isArray(entries) ? entries : [entries];
+        const seen = new Set();
+        const nowMs = Date.now();
+        const items = [];
+        for (const raw of list.slice(0, 50)) {
+            const obj = raw && typeof raw === 'object' ? raw : {};
+            const bookId = digits(obj.series_id ?? obj.book_id ?? raw);
+            if (!/^\d{6,30}$/.test(bookId) || seen.has(bookId)) continue;
+            seen.add(bookId);
+            const vid = digits(obj.vid ?? obj.item_id ?? '') || '0';
+            const vidIndex = Math.max(0, Math.floor(Number(obj.vid_index) || 0));
+            const posMs = Math.max(0, Math.round(Number(obj.position_ms) || 0));
+            const readMs = Math.max(0, Math.floor(Number(obj.watched_at) || nowMs));
+            items.push(
+                `{"book_id":${bookId},"book_type":2,"vid":${vid},"vid_index":${vidIndex},` +
+                `"current_play_position":${posMs},"player_accumulate_total_time":${posMs},` +
+                `"read_timestamp_ms":${readMs},"update_timestamp_ms":${nowMs},` +
+                `"is_delete":true,"use_soft_delete":true}`,
+            );
+        }
+        if (!items.length) return { success: false, notice: '', error: '请选择要删除的云端播放记录' };
+        try {
+            const payload = await apiRequest('/reading/bookapi/read_history/update/v1/', {}, {
+                payload: `{"update_datas":[${items.join(',')}]}`,
+                gzip: false,
+            });
+            const fails = Array.isArray(payload?.data?.update_fail_datas) ? payload.data.update_fail_datas : [];
+            if (fails.length) {
+                logger.warn('Account', `云端播放记录删除被拒绝 ${fails.length} 条`);
+                return { success: false, notice: '', error: '云端拒绝了删除请求，请稍后重试' };
+            }
+            // 回读核对（官方历史页同一数据源）：被删剧集不再出现才算 confirmed
+            let confirmed = false;
+            try {
+                const back = await apiRequest('/reading/bookapi/read_history/list/v1/', {
+                    book_type: '2', limit: '0', offset: '0', last_min_read_timestamp_ms: '0',
+                    full_field: 'true', is_first_load: 'true', query_soft_deleted: 'false',
+                });
+                const rows = Array.isArray(back?.data?.data_list) ? back.data.data_list : [];
+                const present = new Set(rows.map((row) => digits(row?.book_id_str || row?.book_id || row?.series_id)));
+                confirmed = [...seen].every((id) => !present.has(id));
+            } catch (_) { /* 回读失败不影响提交回执 */ }
+            logger.info('Account', `云端播放记录删除: ${items.length} 条, confirmed=${confirmed}`);
+            return { success: true, confirmed, deleted: items.length, notice: '', error: '' };
+        } catch (error) {
+            logger.warn('Account', `云端播放记录删除失败: ${safeMessage(error)}`);
+            return { success: false, notice: '', error: '云端播放记录删除失败，请稍后重试' };
+        }
+    }
+
+    /**
+     * 云端播放记录全量分页读取（read_history/list/v1/，官方历史页同源数据）。
+     * 供渲染层「删除差集」判定：官方软删只清 read_history（read_progress 残留），
+     * read_history 才是「云端是否还有这条记录」的判定源。offset 分页循环
+     * （next_offset 优先，缺失时 offset+len 兜底），上限 5 页 × 50 ≥ 本地历史上限 200；
+     * 读满上限仍有 has_more 时 complete=false（调用方据此跳过删除差集——
+     * 部分视图判删除会误删，与 jackotom「historyComplete 才判确认」同一纪律）。
+     * @returns {Promise<{success: boolean, items: Object[], complete: boolean, need_login?: boolean, notice: string, error: string}>} 全量列表（剧集级去重，watched_at 倒序）
+     */
+    async function historyFull() {
+        if (!loggedIn()) return { success: false, need_login: true, items: [], complete: false, notice: '', error: '' };
+        try {
+            const items = [];
+            let offset = 0;
+            let complete = false;
+            for (let page = 0; page < 5; page++) {
+                const payload = await apiRequest('/reading/bookapi/read_history/list/v1/', {
+                    book_type: '2', limit: '50', offset: String(offset), last_min_read_timestamp_ms: '0',
+                    full_field: 'true', is_first_load: page === 0 ? 'true' : 'false', query_soft_deleted: 'false',
+                });
+                const data = payload?.data || {};
+                const rows = Array.isArray(data.data_list) ? data.data_list : [];
+                items.push(...rows.filter(row => row && !row.is_delete).map(mapProgressRow).filter(Boolean));
+                const hasMore = data.has_more === true && rows.length > 0;
+                const next = Number(data.next_offset);
+                offset = Number.isSafeInteger(next) && next > offset ? next : offset + rows.length;
+                if (!hasMore) { complete = true; break; }
+            }
+            // 剧集级去重（同剧多集行保留 watched_at 最新的一条）
+            const seen = new Map();
+            for (const item of items) {
+                const prev = seen.get(item.series_id);
+                if (!prev || item.watched_at > prev.watched_at) seen.set(item.series_id, item);
+            }
+            const list = [...seen.values()].sort((a, b) => b.watched_at - a.watched_at);
+            return { success: true, items: list, complete, notice: '', error: '' };
+        } catch (error) {
+            logger.warn('Account', `云端播放记录全量读取失败: ${safeMessage(error)}`);
+            return { success: false, items: [], complete: false, notice: '', error: '云端播放记录读取失败，请稍后重试' };
+        }
+    }
+
     return {
         startLogin, pollLogin, logout, status, profile, applyPhoneLogin,
-        history, favorites, setFavorite, reportProgress,
+        history, historyFull, favorites, favoritesFull, setFavorite, reportProgress, deleteCloudHistory,
         loggedIn,
         // 测试与复用需要的内部件
         _jar: jar, _apiRequest: apiRequest, _webJson: webJson,

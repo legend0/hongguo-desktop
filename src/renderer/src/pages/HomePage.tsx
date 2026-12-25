@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { useAsync } from '../hooks/useAsync';
 import { useHeroParallax } from '../hooks/useHeroParallax';
 import { api } from '../api';
-import { useHistory } from '../stores';
+import { deleteHistoryEverywhere, deleteHistoryToastText, useHistory } from '../stores';
 import { fetchRecommendations } from '../recommend';
 import { HRow } from '../components/HRow';
 import { DramaCardView } from '../components/DramaCard';
@@ -239,8 +239,8 @@ export function HomePage() {
             <button
               className="link-btn"
               onClick={() => {
-                history.clear();
-                toast('已清空观看历史');
+                const ids = history.entries.map((e) => e.dramaId);
+                void deleteHistoryEverywhere(ids).then((r) => toast(deleteHistoryToastText(r, true)));
               }}
             >
               <IconTrash size={13} />
@@ -253,8 +253,7 @@ export function HomePage() {
                 key={e.dramaId}
                 entry={e}
                 onRemove={() => {
-                  history.remove(e.dramaId);
-                  toast('已删除该记录');
+                  void deleteHistoryEverywhere([e.dramaId]).then((r) => toast(deleteHistoryToastText(r, false)));
                 }}
               />
             ))}

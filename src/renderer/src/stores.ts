@@ -270,15 +270,28 @@ let cloudPulling = false;
 /**
  * 拉取云端播放进度并合并进本地历史（新者胜：云端 lastWatchTime 更新才覆盖本地）。
  * 登录成功后与设置页「立即同步」调用；返回合并进来的条数。
+ * 墓碑抑制：云端已删记录的 read_progress 残留行（官方删除只清 read_history）不复活本地；
+ * 删除后若云端时间戳反而更新（用户在其它端重新观看）→ 解除墓碑正常合并。
  */
 export async function pullCloudHistory(): Promise<number> {
+  // 删除差集扫描先行：本轮发现的云端删除立即写墓碑，随后的 read_progress 合并
+  // （可能残留已删行）直接被墓碑抑制，避免「删了又拉回来」的同轮回声
+  await sweepCloudDeletions();
   const rows = await api.account.history();
   if (!Array.isArray(rows) || rows.length === 0) return 0;
+  const cloudDeleted = (await api.storage.get<Record<string, number>>(CLOUD_DELETED_KEY)) ?? {};
+  let tombChanged = false;
   cloudPulling = true;
   let merged = 0;
   try {
     for (const row of rows) {
       const entry = cloudRowToEntry(row);
+      const tomb = cloudDeleted[entry.dramaId];
+      if (tomb !== undefined) {
+        if ((entry.updatedAt || 0) <= tomb) continue; // 软删残留：不复活
+        delete cloudDeleted[entry.dramaId]; // 删除后又有新观看 → 解除墓碑
+        tombChanged = true;
+      }
       const local = historyStore.getState().find(entry.dramaId);
       // 云端时间戳不比本地新（同剧已本地记录且更新）→ 跳过
       if (local && local.updatedAt >= entry.updatedAt) continue;
@@ -296,8 +309,147 @@ export async function pullCloudHistory(): Promise<number> {
     // 微任务结束后解除抑制（upsert 同步触发订阅，此时上报已被抑制）
     Promise.resolve().then(() => { cloudPulling = false; });
   }
+  if (tombChanged) void api.storage.set(CLOUD_DELETED_KEY, cloudDeleted);
   if (merged > 0) accountStore.setState({ lastSyncAt: Date.now() });
   return merged;
+}
+
+// ===== 播放记录删除（本地 + 云端软删同步） =====
+
+/** 云端删除墓碑持久化键：dramaId → 删除时刻（抑制 read_progress 残留复活，见 pullCloudHistory） */
+const CLOUD_DELETED_KEY = 'cloudHistoryDeleted';
+
+/** 云端可见集快照持久化键：dramaId → 上次完整全量拉取时的云端 updatedAt。
+ *  删除差集判定源：快照里有、本次全量视图没有 = 云端已被删除（手机端/其它设备），
+ *  即使本地仍有记录也要删除（「新者胜」只增不删的合并不会传导云端删除，用户反馈 bug） */
+const CLOUD_SEEN_KEY = 'cloudHistorySeen';
+
+/** 云端收藏可见集快照持久化键：seriesId → favoritedAt（收藏删除差集判定源） */
+const CLOUD_FAV_SEEN_KEY = 'cloudFavoritesSeen';
+
+/** 本地收藏基线持久化键：seriesId → 本地加收藏时刻/云端 favoritedAt（本地新收藏保护） */
+const FAV_ADDED_AT_KEY = 'cloudFavAddedAt';
+
+/** 快照/墓碑容量上限：超出淘汰最旧（防无界增长） */
+const CLOUD_DELETED_MAX = 400;
+
+/** 云端删除单批上限（read_history/update 单请求条数，jackotom 同款） */
+const CLOUD_DELETE_BATCH = 50;
+
+/** 全量分页读取页数上限（5 页 × 50 = 250 ≥ 本地历史上限 200；超限视为视图不完整） */
+const CLOUD_SWEEP_PAGES = 5;
+
+/** 载剪地图到容量上限（按键值时间升序淘汰最旧） */
+function pruneTimedMap(map: Record<string, number>, max: number): void {
+  const keys = Object.keys(map);
+  if (keys.length <= max) return;
+  keys.sort((a, b) => (map[a] ?? 0) - (map[b] ?? 0));
+  for (const k of keys.slice(0, keys.length - max)) delete map[k];
+}
+
+/**
+ * 云端删除差集扫描：全量读 read_history（官方历史页同源，软删行已消失），
+ * 与上次可见集快照对比——快照里有、本次没有 = 云端已删除 → 删除本地对应记录并写墓碑
+ * （抑制 read_progress 残留在本次/后续合并中复活）。
+ * 保守纪律（防误删本地独有记录）：
+ * - 视图不完整（分页超限仍 has_more）→ 跳过本轮扫描且不更新快照（部分视图判删除会误删）
+ * - 本地记录 updatedAt > 快照时间（本地有未上传的新观看）→ 本地优先保留（上传后云端自然恢复）
+ * - 仅删除「上次同步时确实存在于云端」的条目；本地独有（登录前观看/上传失败）永不受影响
+ */
+async function sweepCloudDeletions(): Promise<void> {
+  const full = await api.account.historyFull();
+  if (!full.ok || !full.complete) return;
+  const seen = (await api.storage.get<Record<string, number>>(CLOUD_SEEN_KEY)) ?? {};
+  const visible = new Map(full.rows.map((row) => [row.seriesId, row.lastWatchTime || 0]));
+  const gone = Object.keys(seen).filter((id) => !visible.has(id));
+  if (gone.length > 0) {
+    const cloudDeleted = (await api.storage.get<Record<string, number>>(CLOUD_DELETED_KEY)) ?? {};
+    const at = Date.now();
+    for (const id of gone) {
+      const local = historyStore.getState().find(id);
+      // 本地有未上传的新观看（updatedAt 晚于快照时的云端值）→ 本地优先，不删
+      if (local && local.updatedAt > (seen[id] ?? 0)) continue;
+      cloudDeleted[id] = at;
+      if (local) historyStore.getState().remove(id);
+    }
+    pruneTimedMap(cloudDeleted, CLOUD_DELETED_MAX);
+    void api.storage.set(CLOUD_DELETED_KEY, cloudDeleted);
+  }
+  // 更新可见集快照（仅完整视图才更新；容量与墓碑同上限）
+  const nextSeen: Record<string, number> = {};
+  for (const [id, ts] of visible) nextSeen[id] = ts;
+  pruneTimedMap(nextSeen, CLOUD_DELETED_MAX);
+  void api.storage.set(CLOUD_SEEN_KEY, nextSeen);
+}
+
+/** 删除结果：cloud=undefined 表示未登录（仅本地删除生效） */
+export interface HistoryDeleteOutcome {
+  removed: number;
+  cloud?: { confirmed: number; unconfirmed: number; failed: number };
+}
+
+/**
+ * 删除播放记录（本地 + 云端）：播放历史页单条删除与清空共用。
+ * 本地即时移除；已登录时按 50 条/批提交云端软删（read_history/update +
+ * is_delete:true/use_soft_delete:true，回读核对 confirmed），confirmed 的
+ * 条目写入墓碑（抑制后续云端拉取把 read_progress 残留行合并复活）。
+ * @param dramaIds - 剧集编号列表
+ */
+export async function deleteHistoryEverywhere(dramaIds: string[]): Promise<HistoryDeleteOutcome> {
+  const ids = [...new Set(dramaIds.filter(Boolean))];
+  if (!ids.length) return { removed: 0 };
+  // 删除前快照：云端删除载荷需要 vid/vid_index/进度/时间（缺省项服务层补 0 也能提交）
+  const snap = new Map(historyStore.getState().entries.map((e) => [e.dramaId, e]));
+  historyStore.setState((s) => ({ entries: s.entries.filter((x) => !ids.includes(x.dramaId)) }));
+  const cloudDeleted = (await api.storage.get<Record<string, number>>(CLOUD_DELETED_KEY)) ?? {};
+  const outcome = { confirmed: 0, unconfirmed: 0, failed: 0 };
+  let needLogin = false;
+  let tombTouched = false;
+  for (let i = 0; i < ids.length; i += CLOUD_DELETE_BATCH) {
+    const chunk = ids.slice(i, i + CLOUD_DELETE_BATCH);
+    const entries = chunk.map((id) => {
+      const e = snap.get(id);
+      return {
+        series_id: id,
+        vid: e?.episodeId || '',
+        vid_index: (e?.episodeIndex ?? 0) + 1,
+        position_ms: Math.round((e?.positionSec ?? 0) * 1000),
+        watched_at: e?.updatedAt ?? 0,
+      };
+    });
+    try {
+      const r = await api.account.deleteCloudHistory(entries);
+      if (r.need_login) { needLogin = true; break; }
+      if (!r.ok) { outcome.failed += chunk.length; continue; }
+      if (r.confirmed) {
+        outcome.confirmed += r.deleted || chunk.length;
+        const at = Date.now();
+        for (const id of chunk) cloudDeleted[id] = at;
+        tombTouched = true;
+      } else {
+        outcome.unconfirmed += chunk.length;
+      }
+    } catch {
+      outcome.failed += chunk.length;
+    }
+  }
+  if (tombTouched) {
+    pruneTimedMap(cloudDeleted, CLOUD_DELETED_MAX);
+    void api.storage.set(CLOUD_DELETED_KEY, cloudDeleted);
+  }
+  return ids.length
+    ? { removed: ids.length, cloud: needLogin ? undefined : outcome }
+    : { removed: 0 };
+}
+
+/** 删除结果 → 用户可读文案（未登录仅本地生效；confirmed=已回读核对云端已删） */
+export function deleteHistoryToastText(outcome: HistoryDeleteOutcome, clearAll: boolean): string {
+  if (!outcome.cloud) return clearAll ? '已清空播放历史' : '已删除该记录';
+  const { confirmed, unconfirmed, failed } = outcome.cloud;
+  if (failed > 0) return clearAll ? '已清空本地历史，云端删除失败，请稍后重试' : '本地已删除，云端删除失败，请稍后重试';
+  if (confirmed > 0) return clearAll ? '已清空播放历史（已同步云端）' : '已删除该记录（已同步云端）';
+  if (unconfirmed > 0) return clearAll ? '已清空本地历史，云端删除结果待确认' : '本地已删除，云端删除结果待确认';
+  return clearAll ? '已清空播放历史' : '已删除该记录';
 }
 
 /** 进度上报防抖（本地 5s 节流写历史，云端无需同频） */
@@ -359,14 +511,20 @@ function wireProgressReport(): void {
 /**
  * 拉取云端收藏并合并进本地收藏（并集策略：本地没有的从云端补上，不做删除；
  * 本地的增删由订阅自动上报云端）。返回补进来的条数。
+ * 先行执行删除差集扫描：云端（手机端等）取消的收藏同步删除本地——
+ * 「并集只增不删」不会传导云端取消（用户反馈 bug）。
+ * 合并源改用全量分页视图（ favorites() 首页仅 20 条，长书架后半部分此前永远合不进来）。
  */
 export async function pullCloudFavorites(): Promise<number> {
-  const rows = await api.account.favorites();
-  if (!Array.isArray(rows) || rows.length === 0) return 0;
+  await sweepCloudFavoriteDeletions();
+  const full = await api.account.favoritesFull();
+  if (!full.ok || full.rows.length === 0) return 0;
   cloudPulling = true;
   let merged = 0;
+  let addedTouched = false;
+  const favAddedAt = (await api.storage.get<Record<string, number>>(FAV_ADDED_AT_KEY)) ?? {};
   try {
-    for (const row of rows) {
+    for (const row of full.rows) {
       if (!row.seriesId) continue;
       const cur = favoritesStore.getState().items;
       if (cur[row.seriesId]) continue;
@@ -382,13 +540,58 @@ export async function pullCloudFavorites(): Promise<number> {
           },
         },
       }));
+      // 登记收藏基线（云端 favoritedAt）：删除差集扫描据此识别「本地更新的收藏」不误删
+      favAddedAt[row.seriesId] = row.favoritedAt || Date.now();
+      addedTouched = true;
       merged++;
     }
   } finally {
     Promise.resolve().then(() => { cloudPulling = false; });
   }
+  if (addedTouched) {
+    pruneTimedMap(favAddedAt, CLOUD_DELETED_MAX);
+    void api.storage.set(FAV_ADDED_AT_KEY, favAddedAt);
+  }
   if (merged > 0) accountStore.setState({ lastSyncAt: Date.now() });
   return merged;
+}
+
+/**
+ * 云端收藏删除差集扫描：全量读书架（info/list 端点，软删行已消失），
+ * 与上次可见集快照对比——快照里有、本次没有 = 云端已取消收藏 → 删除本地收藏。
+ * 保守纪律与播放记录差集一致：视图不完整跳过且不更新快照；
+ * 本地收藏时刻（favAddedAt）晚于快照值（本地刚加、上报在途）→ 本地优先保留。
+ * 书架读取是唯一事实源（无 read_progress 式残留），无需墓碑；
+ * 扫描期间置 cloudPulling 抑制本地移除触发云端取消上报的回声。
+ */
+async function sweepCloudFavoriteDeletions(): Promise<void> {
+  const full = await api.account.favoritesFull();
+  if (!full.ok || !full.complete) return;
+  const seen = (await api.storage.get<Record<string, number>>(CLOUD_FAV_SEEN_KEY)) ?? {};
+  const visible = new Map(full.rows.map((row) => [row.seriesId, row.favoritedAt || 0]));
+  const gone = Object.keys(seen).filter((id) => !visible.has(id));
+  if (gone.length > 0) {
+    const favAddedAt = (await api.storage.get<Record<string, number>>(FAV_ADDED_AT_KEY)) ?? {};
+    cloudPulling = true;
+    try {
+      for (const id of gone) {
+        // 本地刚加的收藏（晚于快照时的云端收藏时刻）→ 本地优先，不删
+        if ((favAddedAt[id] ?? 0) > (seen[id] ?? 0)) continue;
+        favoritesStore.setState((s) => {
+          if (!s.items[id]) return s;
+          const next = { ...s.items };
+          delete next[id];
+          return { items: next };
+        });
+      }
+    } finally {
+      Promise.resolve().then(() => { cloudPulling = false; });
+    }
+  }
+  const nextSeen: Record<string, number> = {};
+  for (const [id, ts] of visible) nextSeen[id] = ts;
+  pruneTimedMap(nextSeen, CLOUD_DELETED_MAX);
+  void api.storage.set(CLOUD_FAV_SEEN_KEY, nextSeen);
 }
 
 /**
@@ -436,6 +639,17 @@ function wireFavoritesReport(): void {
     const added = Object.keys(s.items).filter((id) => !prev.items[id]);
     const removed = Object.keys(prev.items).filter((id) => !s.items[id]);
     if (added.length === 0 && removed.length === 0) return;
+    // 本地加收藏基线登记（立即持久化，不等上报）：删除差集扫描据此识别
+    // 「本地刚加、上报在途/手机端已取消后本地重新收藏」的场景，本地优先不误删
+    if (added.length > 0) {
+      void (async () => {
+        const favAddedAt = (await api.storage.get<Record<string, number>>(FAV_ADDED_AT_KEY)) ?? {};
+        const at = Date.now();
+        for (const id of added) favAddedAt[id] = at;
+        pruneTimedMap(favAddedAt, CLOUD_DELETED_MAX);
+        void api.storage.set(FAV_ADDED_AT_KEY, favAddedAt);
+      })();
+    }
     if (favReportTimer) clearTimeout(favReportTimer);
     favReportTimer = setTimeout(() => {
       favReportTimer = null;

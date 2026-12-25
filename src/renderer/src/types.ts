@@ -261,6 +261,29 @@ export interface ProgressReportInput {
   title?: string;
 }
 
+/** 云端删除播放记录入参（服务层缺省项自行补 0；单批≤50 条） */
+export interface CloudHistoryDeleteEntry {
+  series_id: string;
+  /** 分集编号（缺省 0：整剧记录删除） */
+  vid?: string;
+  /** 1 起的分集序号（缺省 0） */
+  vid_index?: number;
+  /** 观看进度毫秒（缺省 0） */
+  position_ms?: number;
+  /** 最后观看时间毫秒（缺省当前时刻） */
+  watched_at?: number;
+}
+
+/** 云端删除播放记录结果（need_login=true 时 ok=false，本地删除照常生效） */
+export interface CloudHistoryDeleteResult {
+  ok: boolean;
+  need_login: boolean;
+  /** 回读核对：被删剧集已不在云端历史列表 */
+  confirmed: boolean;
+  /** 本批提交条数 */
+  deleted: number;
+}
+
 /** 分类页主导航（demo App 端目录协议支持的分类；漫画能力已随旧 scraper 废弃） */
 export const CATEGORY_MAINS: { key: string; label: string }[] = [
   { key: 'real-drama', label: '真人剧' },

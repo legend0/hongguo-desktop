@@ -163,8 +163,9 @@ function cleanReleaseNotes(raw: unknown): string {
 }
 
 /**
- * 补拉 release 正文（latest.yml 无 releaseNotes 字段——本项目 gh release create 手动发布，
- * 发布说明不进 latest.yml）。走 Electron net（Chromium 栈，跟随系统代理）；失败静默返回空串。
+ * 补拉 release 正文兜底（正常情况 latest.yml 已含 releaseNotes——electron-builder.yml
+ * 的 releaseNotes 配置随构建写入，任务 123；仅 yml 缺字段时才走本函数）。
+ * 走 Electron net（Chromium 栈，跟随系统代理）；失败静默返回空串。
  * @param {string} version - 新版本号（不含 v 前缀）
  * @returns {Promise<string>} 清洗后的更新内容摘要；失败为空串
  */
@@ -244,7 +245,7 @@ export function initUpdater(): void {
     const notes = cleanReleaseNotes(info.releaseNotes);
     setState({ phase: 'available', progress: 0, bps: 0, transferred: 0, total: 0, version: info.version, error: '', releaseNotes: notes });
     logger.info('Updater', `发现新版本 v${info.version}${notes ? '（含更新内容）' : '（尝试补拉 release 正文）'}`);
-    // latest.yml 无 releaseNotes 字段时经 GitHub API 补拉发布说明（异步，失败静默）
+    // latest.yml 缺 releaseNotes 字段时才经 GitHub API 补拉发布说明（异步，失败静默）
     if (!notes) {
       void fetchReleaseNotes(info.version).then((text) => {
         if (text && state.phase === 'available' && state.version === info.version) setState({ releaseNotes: text });

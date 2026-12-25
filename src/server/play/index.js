@@ -20,6 +20,21 @@ let playFailureTimestamps = [];
 /** 熔断开启时刻（0 = 未熔断） */
 let playCircuitOpenedAt = 0;
 
+/** 自研阶梯黑名单阈值：连续全空次数（任务 120，用户确认 2 次） */
+const LADDER_EMPTY_LIMIT = 2;
+/** 自研阶梯黑名单窗口（期间跳过自研阶梯直接走 openhongguo SDK；窗口过后首个播放自动重试自研） */
+const LADDER_BLACKOUT_MS = 60 * 60 * 1000;
+/** 自研阶梯连续全空计数（自研成功即清零） */
+let ladderEmptyStreak = 0;
+/** 自研阶梯黑名单截止时间（0 = 未熔断） */
+let ladderBlackoutUntil = 0;
+/** openhongguo SDK 取址结果缓存 TTL（与 entryCache 同口径 3 分钟；SDK 播放 URL 带时效签名不宜过长） */
+const SDK_CACHE_TTL_MS = 3 * 60 * 1000;
+/** SDK 取址结果缓存上限（LRU 淘汰最旧） */
+const SDK_CACHE_LIMIT = 8;
+/** SDK 取址结果缓存（vid -> { result, opts, expires }；opts 为解析参数快照，命中要求完全一致） */
+const sdkPlayInfoCache = new Map();
+
 /** 记录一次取址失败；60s 窗口内累计 ≥5 次则开启熔断 */
 function recordPlayFailure() {
     const now = Date.now();
@@ -39,6 +54,78 @@ function assertCircuitClosed() {
         playCircuitOpenedAt = 0;
         playFailureTimestamps = [];
     }
+}
+
+/**
+ * 解析参数快照键（任务 120）：SDK 缓存命中要求与请求参数完全一致——
+ * 不同清晰度/HEVC 能力/转码开关解析出的变体集不可跨参数复用。
+ * @param {Object} [options] - 取址选项
+ * @returns {string} 参数快照键
+ */
+function sdkOptionsKey(options = {}) {
+    return [
+        options.quality ?? '',
+        options.allowLowerQuality === true ? 'lq' : '',
+        options.allowBytevc2 === true ? 'bv2' : '',
+        options.allowHevc === false ? 'nohevc' : '',
+        options.allowHevcTranscode === true ? 'hevcTc' : '',
+    ].join('|');
+}
+
+/**
+ * 写入 openhongguo SDK 取址结果缓存（LRU 上限淘汰最旧；任务 120）。
+ * @param {string} vid - 分集编号
+ * @param {Object} result - resolveViaOpenhongguo 返回的播放信息
+ * @param {Object} options - 本次取址选项（快照入缓存）
+ * @returns {void}
+ */
+function rememberSdkResult(vid, result, options) {
+    sdkPlayInfoCache.set(String(vid), {
+        result, opts: sdkOptionsKey(options), expires: Date.now() + SDK_CACHE_TTL_MS,
+    });
+    while (sdkPlayInfoCache.size > SDK_CACHE_LIMIT) {
+        sdkPlayInfoCache.delete(sdkPlayInfoCache.keys().next().value);
+    }
+}
+
+/**
+ * 读取 SDK 取址结果缓存：TTL 过期或解析参数不一致视为未命中（并清除该条目）。
+ * @param {string} vid - 分集编号
+ * @param {Object} [options] - 当前取址选项（与快照比对）
+ * @returns {Object|null} 命中返回播放信息，未命中返回 null
+ */
+function cachedSdkResult(vid, options = {}) {
+    const key = String(vid);
+    const cached = sdkPlayInfoCache.get(key);
+    if (!cached) return null;
+    if (cached.expires <= Date.now() || cached.opts !== sdkOptionsKey(options)) {
+        sdkPlayInfoCache.delete(key);
+        return null;
+    }
+    return cached.result;
+}
+
+/**
+ * openhongguo SDK 后台预取（任务 120）：自研阶梯熔断期间，对随行下一集逐个走
+ * SDK 取址并写入 SDK 结果缓存，恢复无感切集（切集命中缓存零请求零等待）；
+ * 串行执行（SDK 内部设备互斥），失败静默不影响当前播放。
+ * @param {string[]} vids - 随行预取分集编号（≤3 个）
+ * @param {Object} options - 主集解析参数快照（预取结果按同参数缓存，保证切集命中）
+ * @param {AbortSignal} [signal] - 中止信号
+ * @returns {void}
+ */
+function sdkPrefetch(vids, options, signal) {
+    if (!Array.isArray(vids) || !vids.length) return;
+    void (async () => {
+        for (const nVid of vids) {
+            if (signal?.aborted) return;
+            if (cachedSdkResult(nVid, options) || entryCache.has(nVid)) continue;
+            try {
+                const result = await resolveViaOpenhongguo(nVid, { signal, timeoutMs: 10000 });
+                if (result) rememberSdkResult(nVid, result, options);
+            } catch { /* 预取失败静默 */ }
+        }
+    })();
 }
 
 // 同 vid 并发共享（vid -> Promise）：StrictMode 双挂载/双击重试会让签名请求翻倍，放大风控风险
@@ -163,20 +250,53 @@ async function fetchAppPlayUrlInner(vid, options = {}) {
         }
     }
 
-    // 终局兜底（任务 63 追加）：自研三轮设备阶梯全空响应时，改经 openhongguo SDK
-    // （clean-room 签名 + 独立匿名设备，内部自带换机互斥与 2 台上限）解析一次；
-    // 仅空响应类失败才兜底（业务拒绝/编码不支持等设备无关错误直接上抛）
-    try {
-        const currentEntry = await resolveUpstreamEntry(vid, options.refresh === true, signal);
-        prefetchEntries(extras, signal);
-        return await parseEntryPlayInfo(vid, currentEntry, requestedQuality, allowLowerQuality, deadline, signal, options.allowBytevc2 === true, allowHevc, allowHevcTranscode, getPlaybackDevice.currentProfile?.() || DEFAULT_PROFILE);
-    } catch (error) {
-        if (error.code !== 'EMPTY_RESPONSE' && error.code !== 'MISSING_MODEL') throw error;
-        logger.warn('PlaySource', '自研取址阶梯耗尽，尝试 openhongguo SDK 兜底...');
-        const fallback = await resolveViaOpenhongguo(vid, { signal, timeoutMs: Math.max(3000, deadline - Date.now()) });
-        if (!fallback) throw error;
-        return fallback;
+    // 取址主流程（任务 120 重构）：自研三轮设备阶梯（黑名单窗口内跳过）
+    // → openhongguo SDK 终局兜底。黑名单（任务 120，用户确认）：自研阶梯连续 2 次
+    // 全空响应 → 1 小时内直接走 SDK，避免每次播放重复消耗三轮设备阶梯的无效请求
+    // 与等待（3~6s）；窗口过后首个播放自动重试自研（上游恢复即成功清零）。
+    // SDK 结果缓存 + SDK 预取：自研不可用期间随行预取也走 SDK 写缓存，
+    // 切集命中缓存零请求零等待（无感切集恢复）。
+    let ladderError = null;
+    const ladderBlocked = Date.now() < ladderBlackoutUntil;
+    if (!ladderBlocked) {
+        try {
+            const currentEntry = await resolveUpstreamEntry(vid, options.refresh === true, signal);
+            // 自研取址成功：清零黑名单计数（上游恢复即回归自研主通道）
+            ladderEmptyStreak = 0;
+            ladderBlackoutUntil = 0;
+            prefetchEntries(extras, signal);
+            return await parseEntryPlayInfo(vid, currentEntry, requestedQuality, allowLowerQuality, deadline, signal, options.allowBytevc2 === true, allowHevc, allowHevcTranscode, getPlaybackDevice.currentProfile?.() || DEFAULT_PROFILE);
+        } catch (error) {
+            if (error.code !== 'EMPTY_RESPONSE' && error.code !== 'MISSING_MODEL') throw error;
+            ladderError = error;
+        }
     }
+    if (!ladderBlocked) {
+        ladderEmptyStreak += 1;
+        if (ladderEmptyStreak >= LADDER_EMPTY_LIMIT && Date.now() >= ladderBlackoutUntil) {
+            ladderBlackoutUntil = Date.now() + LADDER_BLACKOUT_MS;
+            logger.warn('PlaySource', `自研取址阶梯连续 ${ladderEmptyStreak} 次全空，${LADDER_BLACKOUT_MS / 60000} 分钟内跳过自研阶梯直接走 openhongguo SDK（任务 120）`);
+        }
+    }
+    // SDK 结果缓存命中（预取写入）：零请求返回（refresh=true 强制重新取址不命中）
+    if (!options.refresh) {
+        const cachedSdk = cachedSdkResult(vid, options);
+        if (cachedSdk) {
+            logger.info('PlaySource', `SDK 取址缓存命中（无感切集）: vid=${vid}`);
+            return cachedSdk;
+        }
+    }
+    logger.warn('PlaySource', '自研取址阶梯耗尽，尝试 openhongguo SDK 兜底...');
+    const fallback = await resolveViaOpenhongguo(vid, { signal, timeoutMs: Math.max(3000, deadline - Date.now()) });
+    if (!fallback) throw ladderError || Object.assign(new Error('App 接口返回空响应，可能是签名或设备鉴权问题'), { code: 'EMPTY_RESPONSE' });
+    rememberSdkResult(vid, fallback, options);
+    sdkPrefetch(extras, options, signal);
+    return fallback;
 }
 
-module.exports = { fetchAppPlayUrl, clearEntryCache, isHevcCodec };
+module.exports = {
+    fetchAppPlayUrl,
+    // 清缓存同时清 SDK 取址结果缓存（任务 120：refresh/清理入口保持语义一致）
+    clearEntryCache: () => { clearEntryCache(); sdkPlayInfoCache.clear(); },
+    isHevcCodec,
+};

@@ -1,5 +1,5 @@
 import { useNavigate } from 'react-router-dom';
-import { useHistory } from '../stores';
+import { deleteHistoryEverywhere, deleteHistoryToastText, useHistory } from '../stores';
 import { Cover } from '../components/Cover';
 import { EmptyState } from '../components/Feedback';
 import { IconClock, IconPlay, IconTrash } from '../components/Icons';
@@ -33,10 +33,9 @@ export function HistoryPage() {
         <button
           className="btn danger"
           onClick={() => {
-            if (confirm('确定清空全部播放历史？')) {
-              history.clear();
-              toast('已清空播放历史');
-            }
+            if (!confirm('确定清空全部播放历史？（已登录时同步删除云端记录）')) return;
+            const ids = history.entries.map((e) => e.dramaId);
+            void deleteHistoryEverywhere(ids).then((r) => toast(deleteHistoryToastText(r, true)));
           }}
         >
           清空历史
@@ -71,11 +70,10 @@ export function HistoryPage() {
                 <div className="history-time">{fmt(e.updatedAt)}</div>
                 <button
                   className="history-del"
-                  title="删除该记录"
+                  title="删除该记录（已登录时同步删除云端记录）"
                   onClick={(ev) => {
                     ev.stopPropagation();
-                    history.remove(e.dramaId);
-                    toast('已删除该记录');
+                    void deleteHistoryEverywhere([e.dramaId]).then((r) => toast(deleteHistoryToastText(r, false)));
                   }}
                 >
                   <IconTrash size={14} />

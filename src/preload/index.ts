@@ -51,10 +51,28 @@ const api = {
     logout: () => ipcRenderer.invoke('net:account-logout'),
     /** 云端播放进度列表（read_progress，未登录返回空数组） */
     history: () => ipcRenderer.invoke('net:account-history'),
+    /** 云端播放记录全量分页读取（删除差集判定源；need_login 时 ok=false） */
+    historyFull: () => ipcRenderer.invoke('net:account-history-full'),
     /** 云端收藏列表（视频书架，未登录返回空数组） */
     favorites: () => ipcRenderer.invoke('net:account-favorites'),
+    /** 收藏全量分页读取（删除差集判定源；need_login 时 ok=false） */
+    favoritesFull: () => ipcRenderer.invoke('net:account-favorites-full'),
     /** 收藏写入云端书架（add true 加收藏 / false 取消；未登录 no-op 返回 false） */
     setFavorite: (seriesId: string, add: boolean) => ipcRenderer.invoke('net:account-favorite-set', seriesId, add),
+    /** 云端删除播放记录（read_history 软删 + 回读确认；need_login 时 ok=false 本地照常删） */
+    deleteCloudHistory: (entries: {
+      series_id: string;
+      vid?: string;
+      vid_index?: number;
+      position_ms?: number;
+      watched_at?: number;
+    }[]) =>
+      ipcRenderer.invoke('net:account-history-delete', entries) as Promise<{
+        ok: boolean;
+        need_login: boolean;
+        confirmed: boolean;
+        deleted: number;
+      }>,
     /** 播放进度上报（秒入参；未登录服务端 no-op 返回 false） */
     reportProgress: (p: {
       seriesId: string;

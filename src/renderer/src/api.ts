@@ -11,6 +11,8 @@ import type {
   DramaDetail,
   HomeSection,
   ProgressReportInput,
+  CloudHistoryDeleteEntry,
+  CloudHistoryDeleteResult,
   QrLoginPollResult,
   QrLoginSession,
   RankPageResult,
@@ -194,12 +196,21 @@ export const api = {
     logout: (): Promise<boolean> => hg.account.logout(),
     /** 云端播放进度列表（未登录返回空数组） */
     history: (): Promise<CloudProgressRow[]> => hg.account.history(),
+    /** 云端播放记录全量分页读取（删除差集判定源；need_login 时 ok=false） */
+    historyFull: (): Promise<{ ok: boolean; complete: boolean; rows: CloudProgressRow[] }> =>
+      hg.account.historyFull(),
     /** 云端收藏列表（未登录返回空数组） */
     favorites: (): Promise<CloudFavoriteRow[]> => hg.account.favorites(),
+    /** 收藏全量分页读取（删除差集判定源；need_login 时 ok=false） */
+    favoritesFull: (): Promise<{ ok: boolean; complete: boolean; rows: CloudFavoriteRow[] }> =>
+      hg.account.favoritesFull(),
     /** 收藏写入云端书架（未登录 no-op 返回 false） */
     setFavorite: (seriesId: string, add: boolean): Promise<boolean> => hg.account.setFavorite(seriesId, add),
     /** 播放进度上报（秒入参；未登录服务端 no-op 返回 false） */
     reportProgress: (p: ProgressReportInput): Promise<boolean> => hg.account.reportProgress(p),
+    /** 云端删除播放记录（read_history 软删 + 回读确认；need_login 时 ok=false 本地照常删） */
+    deleteCloudHistory: (entries: CloudHistoryDeleteEntry[]): Promise<CloudHistoryDeleteResult> =>
+      hg.account.deleteCloudHistory(entries),
   },
 
   // ===== 剧星榜（演员） =====
@@ -311,9 +322,12 @@ declare global {
         loginPoll(token: string): Promise<QrLoginPollResult>;
         logout(): Promise<boolean>;
         history(): Promise<CloudProgressRow[]>;
+        historyFull(): Promise<{ ok: boolean; complete: boolean; rows: CloudProgressRow[] }>;
         favorites(): Promise<CloudFavoriteRow[]>;
+        favoritesFull(): Promise<{ ok: boolean; complete: boolean; rows: CloudFavoriteRow[] }>;
         setFavorite(seriesId: string, add: boolean): Promise<boolean>;
         reportProgress(p: ProgressReportInput): Promise<boolean>;
+        deleteCloudHistory(entries: CloudHistoryDeleteEntry[]): Promise<CloudHistoryDeleteResult>;
       };
       getDanmaku(seriesId: string, itemId: string, fresh?: boolean): Promise<DanmakuResult>;
       getActorRanking(page?: number, gender?: string): Promise<{ items: ActorCard[]; hasMore: boolean; rankDate: string }>;
