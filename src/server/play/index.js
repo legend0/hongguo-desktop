@@ -20,8 +20,8 @@ let playFailureTimestamps = [];
 /** 熔断开启时刻（0 = 未熔断） */
 let playCircuitOpenedAt = 0;
 
-/** 自研阶梯黑名单阈值：连续全空次数（任务 124，用户确认改为 1 次——上游收紧期首次全空即长冷却，避免无谓自研请求） */
-const LADDER_EMPTY_LIMIT = 1;
+/** 自研阶梯黑名单阈值：连续全空次数（任务 124 迭代：维持 2 次，容忍偶发抖动避免误入长冷却；窗口 24h） */
+const LADDER_EMPTY_LIMIT = 2;
 /** 自研阶梯黑名单窗口（期间跳过自研阶梯直接走 openhongguo SDK；窗口过后首个播放自动重试自研；任务 124 用户确认 24h） */
 const LADDER_BLACKOUT_MS = 24 * 60 * 60 * 1000;
 /** 自研阶梯连续全空计数（自研成功即清零） */
