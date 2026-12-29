@@ -20,10 +20,10 @@ let playFailureTimestamps = [];
 /** 熔断开启时刻（0 = 未熔断） */
 let playCircuitOpenedAt = 0;
 
-/** 自研阶梯黑名单阈值：连续全空次数（任务 120，用户确认 2 次） */
-const LADDER_EMPTY_LIMIT = 2;
-/** 自研阶梯黑名单窗口（期间跳过自研阶梯直接走 openhongguo SDK；窗口过后首个播放自动重试自研） */
-const LADDER_BLACKOUT_MS = 60 * 60 * 1000;
+/** 自研阶梯黑名单阈值：连续全空次数（任务 124，用户确认改为 1 次——上游收紧期首次全空即长冷却，避免无谓自研请求） */
+const LADDER_EMPTY_LIMIT = 1;
+/** 自研阶梯黑名单窗口（期间跳过自研阶梯直接走 openhongguo SDK；窗口过后首个播放自动重试自研；任务 124 用户确认 24h） */
+const LADDER_BLACKOUT_MS = 24 * 60 * 60 * 1000;
 /** 自研阶梯连续全空计数（自研成功即清零） */
 let ladderEmptyStreak = 0;
 /** 自研阶梯黑名单截止时间（0 = 未熔断） */
@@ -298,5 +298,8 @@ module.exports = {
     fetchAppPlayUrl,
     // 清缓存同时清 SDK 取址结果缓存（任务 120：refresh/清理入口保持语义一致）
     clearEntryCache: () => { clearEntryCache(); sdkPlayInfoCache.clear(); },
+    // 解除自研阶梯黑名单并清零计数（任务 124）：手动「重置设备」换新身份后立即
+    // 恢复自研阶梯重试，不等 24h 窗口自然过期
+    resetLadderBlackout: () => { ladderEmptyStreak = 0; ladderBlackoutUntil = 0; },
     isHevcCodec,
 };

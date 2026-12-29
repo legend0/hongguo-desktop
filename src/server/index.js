@@ -35,6 +35,7 @@ const appSource = require('./native/app-source');
 async function resetDevice() {
   const device = await getPlaybackDevice.rotateDevice(appSource.requestJson);
   try { appSource.clearEntryCache(); } catch { /* 缓存清理失败不影响换设备 */ }
+  try { appSource.resetLadderBlackout(); } catch { /* 黑名单清理失败不影响换设备 */ }
   try { streamService.clearCache(); } catch { /* 同上 */ }
   return { device_id: device.device_id, iid: device.iid };
 }
