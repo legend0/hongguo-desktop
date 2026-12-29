@@ -42,9 +42,7 @@ publish:
 # 每次发布前手动更新为本版的升级内容（与 GitHub Release 说明保持一致）
 releaseInfo:
   releaseNotes: |
-    1. 播放记录与收藏支持云端删除同步
-    2. 优化切集预取与播放兜底，切集更流畅
-    3. 更新弹窗直接展示升级内容
+    1. 优化播放取址兜底策略，收紧期播放更稳定
 
 win:
   icon: resources/icon.png
