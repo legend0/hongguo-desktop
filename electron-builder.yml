@@ -42,7 +42,7 @@ publish:
 # 每次发布前手动更新为本版的升级内容（与 GitHub Release 说明保持一致）
 releaseInfo:
   releaseNotes: |
-    1. 优化播放取址兜底策略，收紧期播放更稳定
+    1. 修复退出账号后重新登录云端记录不恢复的问题
 
 win:
   icon: resources/icon.png
