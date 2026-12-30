@@ -485,6 +485,20 @@ export function resetProgressReport(): void {
 }
 
 /**
+ * 退出登录时重置云同步元数据（issue #6 修复，对齐 N3urda/hongguoTV 登出语义）：
+ * 清历史墓碑（CLOUD_DELETED_KEY）与自动拉取节流——重登后云端全量水合不再被
+ * 上一账号周期的墓碑抑制；保留删除差集扫描的可见集快照（CLOUD_SEEN_KEY /
+ * CLOUD_FAV_SEEN_KEY）与收藏时刻登记（FAV_ADDED_AT_KEY），让重登首次扫描
+ * 立即把「云端已删、本地还在」的记录传导删除并抑制 read_progress 残留行复活。
+ * @returns {void}
+ */
+export function resetCloudSyncState(): void {
+  lastAutoPullAt = 0;
+  resetProgressReport();
+  void api.storage.set(CLOUD_DELETED_KEY, {});
+}
+
+/**
  * 云端进度上报接线：本地历史每次变更 → 防抖 8s 后把最新一条上报云端。
  * 未登录时服务端自动 no-op（返回 false），渲染层无需关心登录态。
  */

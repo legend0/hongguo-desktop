@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import { toast } from './Toast';
-import { accountStore, pullCloudAll, refreshAccountStatus, resetProgressReport, useAccount } from '../stores';
+import { accountStore, pullCloudAll, refreshAccountStatus, resetCloudSyncState, resetProgressReport, useAccount } from '../stores';
 import { IconLogout, IconSync, IconUser } from './Icons';
 
 /**
@@ -53,6 +53,7 @@ export function AccountButton() {
     api.account.logout()
       .then(() => {
         resetProgressReport();
+        resetCloudSyncState(); // 清墓碑与拉取节流：重登后云端记录全新水合（issue #6）
         void refreshAccountStatus();
         toast('已退出登录，播放进度不再云端同步');
       })

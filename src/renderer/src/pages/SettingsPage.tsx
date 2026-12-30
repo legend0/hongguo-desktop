@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties } from 'react';
-import { useSettings, useAccount, accountStore, pullCloudAll, refreshAccountStatus, resetProgressReport } from '../stores';
+import { useSettings, useAccount, accountStore, pullCloudAll, refreshAccountStatus, resetCloudSyncState, resetProgressReport } from '../stores';
 import { api } from '../api';
 import { toast } from '../components/Toast';
 import { useUpdaterState } from '../updater';
@@ -233,7 +233,7 @@ export function SettingsPage() {
                         if (window.confirm('退出后播放进度将不再云端同步，确定退出？')) {
                           resetProgressReport();
                           void api.account.logout()
-                            .then(() => { void refreshAccountStatus(); toast('已退出登录'); })
+                            .then(() => { resetProgressReport(); resetCloudSyncState(); void refreshAccountStatus(); toast('已退出登录'); })
                             .catch((e) => toast(`退出失败：${String((e as Error)?.message ?? e)}`));
                         }
                       }}
